@@ -1342,9 +1342,15 @@ async function carregarFerramentas() {
   // Conector HTTP genérico: sem catálogo de descoberta (não há MCP nem n8n
   // envolvido), por isso é sempre "adicionar à mão" — a lista abaixo é só o
   // que este cliente já cadastrou.
+  // Descrição fica escondida atrás de <details>: ela é escrita pro modelo
+  // (pode passar de 500 caracteres), não pra tela — exibir inteira na linha
+  // deixa a lista ilegível com mais de um conector cadastrado.
   const linhasConectoresHttp = conectoresHttp.map(c => `<tr>
       <td>${escaparHtml(c.nome)}<br><small class="hint">${escaparHtml(c.metodo)} ${escaparHtml(c.url)}</small>
-        ${c.descricao ? `<br><small class="hint">${escaparHtml(c.descricao)}</small>` : ''}</td>
+        ${c.descricao ? `<details style="margin-top:4px">
+             <summary class="hint" style="cursor:pointer; display:list-item">descrição</summary>
+             <small class="hint">${escaparHtml(c.descricao)}</small>
+           </details>` : ''}</td>
       <td style="text-align:center"><input type="checkbox" class="conector-http-atend"
              data-nome="${escaparHtml(c.nome)}" ${c.no_atendimento ? 'checked' : ''}></td>
       <td style="text-align:center"><input type="checkbox" class="conector-http-ativo"
