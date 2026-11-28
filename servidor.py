@@ -154,6 +154,10 @@ ROTA_GERAL_GRUPOS = re.compile(r"^/geral/grupos$")
 ROTA_GERAL_DESCONECTAR = re.compile(r"^/geral/desconectar$")
 ROTA_MCPS_CATALOGO = re.compile(r"^/mcps$")
 ROTA_CLIENTE_MCPS = re.compile(r"^/clientes/(\d+)/mcps$")
+# Conector HTTP genérico (27/11/2026) — sem catálogo de descoberta automática
+# (não existe "n8n" pra escanear aqui, é cadastro manual), por isso só a rota
+# por cliente, sem equivalente a ROTA_MCPS_CATALOGO.
+ROTA_CLIENTE_CONECTORES_HTTP = re.compile(r"^/clientes/(\d+)/conectores-http$")
 # Arquivos que o agente envia. O arquivo em si fica no PocketBase, com leitura
 # pública — por isso não há rota de download aqui: o painel tem senha e a
 # Evolution, que baixa, não sabe autenticar.
@@ -494,6 +498,16 @@ class Handler(BaseHTTPRequestHandler):
             for x in ligados:
                 x["tem_token"] = bool(x.pop("token", ""))
             self._responder_json(200, {"mcps": ligados})
+            return
+
+        m = ROTA_CLIENTE_CONECTORES_HTTP.match(self.path)
+        if m:
+            cliente_id = int(m.group(1))
+            conectores = db.listar_conectores_http_do_cliente(cliente_id)
+            # mesmo cuidado do MCP: o token não volta pra tela
+            for x in conectores:
+                x["tem_token"] = bool(x.pop("token", ""))
+            self._responder_json(200, {"conectores": conectores})
             return
 
         m = ROTA_CLIENTE_FUNIS.match(self.path)
@@ -840,6 +854,52 @@ class Handler(BaseHTTPRequestHandler):
                 f"ferramentas. No atendimento ao paciente: "
                 f"{'sim' if corpo.get('no_atendimento') else 'não, só no chat do painel'}.")
             self._responder_json(200, {"salvo": True, **teste})
+            return
+
+        m = ROTA_CLIENTE_CONECTORES_HTTP.match(self.path)
+        if m:
+            cliente_id = int(m.group(1))
+            if db.obter_cliente(cliente_id) is None:
+                self._responder_json(404, {"error": "cliente não encontrado"})
+                return
+            corpo = self._ler_corpo()
+            nome = str(corpo.get("nome", "")).strip()
+            url = str(corpo.get("url", "")).strip()
+            metodo = str(corpo.get("metodo", "GET")).strip().upper()
+            if not nome or not url:
+                self._responder_json(400, {"error": "nome e url são obrigatórios"})
+                return
+            if metodo not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+                self._responder_json(400, {"error": f"método '{metodo}' não suportado"})
+                return
+            if not (url.startswith("http://") or url.startswith("https://")):
+                self._responder_json(400, {"error": "url precisa começar com http:// ou https://"})
+                return
+            cabecalhos = corpo.get("cabecalhos") or {}
+            if not isinstance(cabecalhos, dict):
+                self._responder_json(400, {"error": "cabecalhos precisa ser um objeto {nome: valor}"})
+                return
+            parametros = corpo.get("parametros") or []
+            if not isinstance(parametros, list) or any(
+                    not isinstance(p, dict) or not p.get("nome") for p in parametros):
+                self._responder_json(400, {"error":
+                    "parametros precisa ser uma lista de objetos com pelo menos 'nome'"})
+                return
+
+            db.salvar_conector_http_do_cliente(
+                cliente_id, nome, str(corpo.get("descricao", "")).strip(), metodo, url,
+                cabecalhos=cabecalhos,
+                token=str(corpo.get("token", "")).strip(),
+                token_header_nome=str(corpo.get("token_header_nome", "Authorization")).strip(),
+                token_formato=str(corpo.get("token_formato", "Bearer {token}")),
+                parametros=parametros,
+                ativo=bool(corpo.get("ativo", True)),
+                no_atendimento=bool(corpo.get("no_atendimento", False)))
+            db.registrar_log(
+                cliente_id, "sistema",
+                f"Conector HTTP '{nome}' ({metodo} {url}) salvo. No atendimento ao "
+                f"paciente: {'sim' if corpo.get('no_atendimento') else 'não, só no chat do painel'}.")
+            self._responder_json(200, {"salvo": True})
             return
 
         m = ROTA_CLIENTE_OPENAI.match(self.path)
@@ -1257,6 +1317,15 @@ class Handler(BaseHTTPRequestHandler):
             db.remover_mcp_do_cliente(int(m.group(1)), apelido)
             db.registrar_log(int(m.group(1)), "sistema",
                              f"Ferramenta '{apelido}' desligada deste cliente.")
+            self._responder_json(200, {"removido": True})
+            return
+
+        m = ROTA_CLIENTE_CONECTORES_HTTP.match(self.path)
+        if m:
+            nome = str(self._ler_corpo().get("nome", "")).strip()
+            db.remover_conector_http_do_cliente(int(m.group(1)), nome)
+            db.registrar_log(int(m.group(1)), "sistema",
+                             f"Conector HTTP '{nome}' removido deste cliente.")
             self._responder_json(200, {"removido": True})
             return
 

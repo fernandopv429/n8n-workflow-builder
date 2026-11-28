@@ -1300,11 +1300,12 @@ document.getElementById('botao-voltar-metricas').addEventListener('click', mostr
 async function carregarFerramentas() {
   const caixa = document.getElementById('ferramentas-conteudo');
   caixa.innerHTML = 'carregando…';
-  let catalogo = [], ligados = [], nomeCliente = '';
+  let catalogo = [], ligados = [], nomeCliente = '', conectoresHttp = [];
   try {
     catalogo = (await (await fetch('/mcps')).json()).mcps || [];
     ligados = (await (await fetch(`/clientes/${clienteAtualId}/mcps`)).json()).mcps || [];
     nomeCliente = (await (await fetch(`/clientes/${clienteAtualId}`)).json()).cliente_nome || '';
+    conectoresHttp = (await (await fetch(`/clientes/${clienteAtualId}/conectores-http`)).json()).conectores || [];
   } catch (e) { caixa.textContent = 'falha ao consultar.'; return; }
 
   const porPath = Object.fromEntries(ligados.map(l => [l.path, l]));
@@ -1338,6 +1339,21 @@ async function carregarFerramentas() {
     </tr>`;
   }).join('');
 
+  // Conector HTTP genérico: sem catálogo de descoberta (não há MCP nem n8n
+  // envolvido), por isso é sempre "adicionar à mão" — a lista abaixo é só o
+  // que este cliente já cadastrou.
+  const linhasConectoresHttp = conectoresHttp.map(c => `<tr>
+      <td>${escaparHtml(c.nome)}<br><small class="hint">${escaparHtml(c.metodo)} ${escaparHtml(c.url)}</small>
+        ${c.descricao ? `<br><small class="hint">${escaparHtml(c.descricao)}</small>` : ''}</td>
+      <td style="text-align:center"><input type="checkbox" class="conector-http-atend"
+             data-nome="${escaparHtml(c.nome)}" ${c.no_atendimento ? 'checked' : ''}></td>
+      <td style="text-align:center"><input type="checkbox" class="conector-http-ativo"
+             data-nome="${escaparHtml(c.nome)}" ${c.ativo ? 'checked' : ''}></td>
+      <td>${c.tem_token ? '' : '<span class="opcional">sem token</span>'}
+        <button type="button" class="handoff-botao conector-http-remover"
+                data-nome="${escaparHtml(c.nome)}" style="padding:2px 8px">remover</button></td>
+    </tr>`).join('');
+
   caixa.innerHTML = `
     <p class="hint">Ferramentas vêm dos MCPs do n8n. Para criar uma nova — Google Sheets,
       HTTP, o que for — monte o MCP lá e ele aparece nesta lista sozinho.</p>
@@ -1362,7 +1378,45 @@ async function carregarFerramentas() {
       <label class="opcional"><input type="checkbox" id="novo-compart"> serve a todos</label>
       <button type="button" class="handoff-botao" id="btn-add-mcp">Testar e adicionar</button>
     </div>
-    <div id="ferramentas-aviso" class="opcional"></div>`;
+    <div id="ferramentas-aviso" class="opcional"></div>
+
+    <h3 style="margin-top:28px">Conectores HTTP</h3>
+    <p class="hint">Pra integração que não é um MCP do n8n — uma API de terceiro, um
+      webhook, um serviço interno — cadastre direto o endpoint aqui. O agente chama como
+      uma ferramenta normal; qualquer parte da URL entre chaves (ex: <code>{codigo}</code>)
+      é preenchida com o parâmetro de mesmo nome, e o que sobrar vira query string (GET/DELETE)
+      ou corpo JSON (demais métodos).</p>
+    <table class="tabela-consumo">
+      <thead><tr><th>conector</th><th>no atendimento</th><th>ativo</th><th></th></tr></thead>
+      <tbody>${linhasConectoresHttp || '<tr><td colspan="4">nenhum conector HTTP cadastrado.</td></tr>'}</tbody>
+    </table>
+
+    <h4 style="margin-top:18px">Adicionar conector HTTP</h4>
+    <div class="linha" style="gap:8px; flex-wrap:wrap">
+      <input type="text" id="chttp-nome" placeholder="nome (ex: consultar_estoque)" style="max-width:190px">
+      <input type="text" id="chttp-descricao" placeholder="descrição (o que o agente vê)" style="max-width:260px">
+      <select id="chttp-metodo" style="max-width:100px">
+        <option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option>
+      </select>
+      <input type="text" id="chttp-url" placeholder="https://api.exemplo.com/recurso/{codigo}" style="max-width:320px">
+    </div>
+    <div class="linha" style="gap:8px; flex-wrap:wrap; margin-top:6px">
+      <input type="password" id="chttp-token" placeholder="token/API key (se tiver)" style="max-width:170px">
+      <input type="text" id="chttp-token-header" placeholder="cabeçalho do token" value="Authorization" style="max-width:150px">
+      <input type="text" id="chttp-token-formato" placeholder="formato" value="Bearer {token}" style="max-width:150px">
+      <label class="opcional"><input type="checkbox" id="chttp-atend"> no atendimento</label>
+    </div>
+    <div class="linha" style="gap:8px; flex-wrap:wrap; margin-top:6px">
+      <textarea id="chttp-cabecalhos" placeholder='cabeçalhos fixos, JSON (ex: {"Content-Type":"application/json"})'
+                style="flex:1; min-width:260px; min-height:50px"></textarea>
+      <textarea id="chttp-parametros"
+                placeholder='parâmetros que o agente preenche, JSON (ex: [{"nome":"codigo","descricao":"código da peça","tipo":"string","obrigatorio":true}])'
+                style="flex:1; min-width:260px; min-height:50px"></textarea>
+    </div>
+    <div class="linha" style="margin-top:6px">
+      <button type="button" class="handoff-botao" id="btn-add-conector-http">Adicionar conector</button>
+    </div>
+    <div id="conectores-http-aviso" class="opcional"></div>`;
 
   document.getElementById('btn-add-mcp').addEventListener('click', async (ev) => {
     const b = ev.target, aviso = document.getElementById('ferramentas-aviso');
@@ -1436,6 +1490,64 @@ async function carregarFerramentas() {
     const p = ev.target.dataset.path;
     const nome = (caixa.querySelector(`.mcp-liga[data-path="${p}"]`) || {}).dataset.nome;
     salvar(p, nome, true, ev.target.checked);
+  }));
+
+  // --- Conectores HTTP ---
+  const porNomeConectorHttp = Object.fromEntries(conectoresHttp.map(c => [c.nome, c]));
+
+  async function salvarConectorHttp(dados) {
+    const aviso = document.getElementById('conectores-http-aviso');
+    aviso.textContent = 'salvando…';
+    const resp = await fetch(`/clientes/${clienteAtualId}/conectores-http`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(dados),
+    });
+    const r = await resp.json();
+    aviso.textContent = resp.ok ? 'salvo.' : `erro: ${r.error}`;
+    if (resp.ok) { carregarLogs(); carregarFerramentas(); }
+  }
+
+  document.getElementById('btn-add-conector-http').addEventListener('click', async () => {
+    const aviso = document.getElementById('conectores-http-aviso');
+    let cabecalhos = {}, parametros = [];
+    const txtCabecalhos = document.getElementById('chttp-cabecalhos').value.trim();
+    const txtParametros = document.getElementById('chttp-parametros').value.trim();
+    try { if (txtCabecalhos) cabecalhos = JSON.parse(txtCabecalhos); }
+    catch (e) { aviso.textContent = 'cabeçalhos: JSON inválido.'; return; }
+    try { if (txtParametros) parametros = JSON.parse(txtParametros); }
+    catch (e) { aviso.textContent = 'parâmetros: JSON inválido.'; return; }
+    await salvarConectorHttp({
+      nome: document.getElementById('chttp-nome').value,
+      descricao: document.getElementById('chttp-descricao').value,
+      metodo: document.getElementById('chttp-metodo').value,
+      url: document.getElementById('chttp-url').value,
+      token: document.getElementById('chttp-token').value,
+      token_header_nome: document.getElementById('chttp-token-header').value,
+      token_formato: document.getElementById('chttp-token-formato').value,
+      cabecalhos, parametros,
+      no_atendimento: document.getElementById('chttp-atend').checked,
+      ativo: true,
+    });
+  });
+
+  caixa.querySelectorAll('.conector-http-atend').forEach(c => c.addEventListener('change', ev => {
+    const atual = porNomeConectorHttp[ev.target.dataset.nome];
+    if (!atual) return;
+    salvarConectorHttp({ ...atual, token: '', no_atendimento: ev.target.checked });
+  }));
+  caixa.querySelectorAll('.conector-http-ativo').forEach(c => c.addEventListener('change', ev => {
+    const atual = porNomeConectorHttp[ev.target.dataset.nome];
+    if (!atual) return;
+    salvarConectorHttp({ ...atual, token: '', ativo: ev.target.checked });
+  }));
+  caixa.querySelectorAll('.conector-http-remover').forEach(c => c.addEventListener('click', async ev => {
+    if (!confirm(`Remover o conector "${ev.target.dataset.nome}"?`)) return;
+    await fetch(`/clientes/${clienteAtualId}/conectores-http`, {
+      method: 'DELETE', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nome: ev.target.dataset.nome }),
+    });
+    carregarLogs();
+    carregarFerramentas();
   }));
 }
 

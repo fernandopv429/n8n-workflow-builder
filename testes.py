@@ -2139,7 +2139,104 @@ def teste_fromme_distingue_disparo_de_intervencao():
         db.registrar_mensagem_processada = originais["dedup"]
 
 
+def teste_conector_http_substitui_placeholder_e_resto_vira_query_string():
+    """GET/DELETE: argumento que casa com {placeholder} na URL é consumido
+    dali; o que sobra vira query string, não corpo."""
+    import conector_http as ch
+
+    conector = {"url": "https://api.exemplo.com/estoque/{codigo}", "metodo": "GET"}
+    url, metodo, cabecalhos, corpo = ch._montar_requisicao(
+        conector, {"codigo": "A 1", "loja": "centro"})
+    assert url.startswith("https://api.exemplo.com/estoque/A%201?"), url
+    assert "loja=centro" in url, url
+    assert metodo == "GET"
+    assert corpo is None, "GET não pode mandar corpo"
+
+
+def teste_conector_http_metodo_de_escrita_manda_resto_como_corpo_json():
+    """POST/PUT/PATCH: o que não for consumido pela URL vira corpo JSON, com
+    Content-Type aplicado sozinho se o cadastro não definiu um."""
+    import conector_http as ch
+
+    conector = {"url": "https://api.exemplo.com/pedidos", "metodo": "POST"}
+    url, metodo, cabecalhos, corpo = ch._montar_requisicao(
+        conector, {"cliente": "Fulano", "valor": 100})
+    assert url == "https://api.exemplo.com/pedidos", "sem placeholder, URL não muda"
+    assert metodo == "POST"
+    assert json.loads(corpo.decode("utf-8")) == {"cliente": "Fulano", "valor": 100}
+    assert cabecalhos["Content-Type"] == "application/json"
+
+
+def teste_conector_http_injeta_token_no_cabecalho_configurado():
+    """Token cifrado não é sempre 'Authorization: Bearer' — a Pandapé usada
+    neste mesmo projeto, por exemplo, pede X-API-Key cru (ver
+    `HTTP Request1`/`pandape.nexusdevhub.com` no workflow 'agente' do
+    n8n.nexusdevhub.com). `token_header_nome`/`token_formato` cobrem os dois
+    casos sem precisar de código novo por cliente."""
+    import conector_http as ch
+
+    conector = {
+        "url": "https://api.exemplo.com/x", "metodo": "GET",
+        "token": "abc123", "token_header_nome": "X-API-Key", "token_formato": "{token}",
+    }
+    _, _, cabecalhos, _ = ch._montar_requisicao(conector, {})
+    assert cabecalhos["X-API-Key"] == "abc123"
+    assert "Authorization" not in cabecalhos
+
+    conector_padrao = {"url": "https://api.exemplo.com/x", "metodo": "GET", "token": "abc123"}
+    _, _, cabecalhos2, _ = ch._montar_requisicao(conector_padrao, {})
+    assert cabecalhos2["Authorization"] == "Bearer abc123", "padrão sem configurar nada"
+
+
+def teste_conector_http_sem_token_nao_manda_cabecalho_de_autenticacao():
+    import conector_http as ch
+
+    conector = {"url": "https://api.exemplo.com/x", "metodo": "GET"}
+    _, _, cabecalhos, _ = ch._montar_requisicao(conector, {})
+    assert "Authorization" not in cabecalhos
+
+
+def teste_conector_http_ferramenta_schema_marca_obrigatorios():
+    """`ferramenta_schema` é o que vira `tools=[...]` pra OpenAI — mesmo
+    contrato manual de `_ferramenta_kommo` em worker_agente.py, só que os
+    parâmetros vêm do cadastro do cliente em vez de fixos no código."""
+    import conector_http as ch
+
+    conector = {
+        "nome": "consultar_estoque", "descricao": "Consulta o estoque pelo código.",
+        "parametros": [
+            {"nome": "codigo", "descricao": "Código da peça", "tipo": "string", "obrigatorio": True},
+            {"nome": "loja", "descricao": "Filtra por loja", "tipo": "string", "obrigatorio": False},
+        ],
+    }
+    schema = ch.ferramenta_schema(conector)
+    assert schema["type"] == "function"
+    f = schema["function"]
+    assert f["name"] == "consultar_estoque"
+    props = f["parameters"]["properties"]
+    assert set(props.keys()) == {"codigo", "loja"}
+    assert f["parameters"]["required"] == ["codigo"]
+
+
+def teste_conector_http_chamar_nunca_levanta_excecao():
+    """Quem lê o retorno é o modelo, não um humano (mesma garantia do
+    `@_legivel` de kommo_cartao.py) — URL que não resolve vira string
+    'erro: ...', nunca um traceback subindo até o worker."""
+    import conector_http as ch
+
+    resultado = ch.chamar({"url": "http://host-que-nao-existe.invalido/x", "metodo": "GET"},
+                           {}, timeout_segundos=3)
+    assert isinstance(resultado, str)
+    assert resultado.startswith("erro:"), resultado
+
+
 TESTES = [
+    teste_conector_http_substitui_placeholder_e_resto_vira_query_string,
+    teste_conector_http_metodo_de_escrita_manda_resto_como_corpo_json,
+    teste_conector_http_injeta_token_no_cabecalho_configurado,
+    teste_conector_http_sem_token_nao_manda_cabecalho_de_autenticacao,
+    teste_conector_http_ferramenta_schema_marca_obrigatorios,
+    teste_conector_http_chamar_nunca_levanta_excecao,
     teste_fromme_distingue_disparo_de_intervencao,
     teste_lead_do_funil_sem_tag_e_ativado_na_hora,
     teste_funil_restringe_onde_o_agente_atua,

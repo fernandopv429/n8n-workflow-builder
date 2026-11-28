@@ -177,6 +177,41 @@ def garantir_schema():
             )
         """)
 
+        # Conector HTTP genérico (27/11/2026): mesma ideia do MCP acima, mas pra
+        # quando a integração do cliente não é um MCP hospedado no n8n, é só um
+        # endpoint HTTP qualquer (API de terceiro, webhook, serviço interno). Em
+        # vez de subir um MCP só pra isso, o painel guarda método/URL/cabeçalhos/
+        # parâmetros e `conector_http.py` monta a chamada na hora — mesmo padrão
+        # nativo do `kommo_cartao.py` (sem sessão, sem handshake), só que
+        # configurável pela tela em vez de código fixo por cliente.
+        #
+        # `parametros_json` é a lista de parâmetros que o MODELO pode preencher
+        # (vira o schema de function-calling): [{"nome","descricao","tipo",
+        # "obrigatorio"}, ...]. `cabecalhos_json` são cabeçalhos fixos (não
+        # secretos) tipo Content-Type. O segredo (API key/token) fica cifrado,
+        # igual ao token de MCP, e é aplicado via `token_header_nome`/
+        # `token_formato` ("Bearer {token}" por padrão, mas algumas APIs usam
+        # X-API-Key cru — ver Pandapé).
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS cliente_conectores_http (
+                id SERIAL PRIMARY KEY,
+                cliente_id INTEGER NOT NULL REFERENCES clientes(id) ON DELETE CASCADE,
+                nome TEXT NOT NULL,
+                descricao TEXT NOT NULL DEFAULT '',
+                metodo TEXT NOT NULL DEFAULT 'GET',
+                url TEXT NOT NULL,
+                cabecalhos_json TEXT NOT NULL DEFAULT '{}',
+                token_cifrado TEXT,
+                token_header_nome TEXT NOT NULL DEFAULT 'Authorization',
+                token_formato TEXT NOT NULL DEFAULT 'Bearer {token}',
+                parametros_json TEXT NOT NULL DEFAULT '[]',
+                ativo BOOLEAN NOT NULL DEFAULT TRUE,
+                no_atendimento BOOLEAN NOT NULL DEFAULT FALSE,
+                criado_em TIMESTAMPTZ NOT NULL DEFAULT now(),
+                UNIQUE (cliente_id, nome)
+            )
+        """)
+
         # Arquivos que o agente pode ENVIAR: vídeo de preparo de exame, PDF de
         # orientação, tabela de preço. O agente escolhe pelo `nome`, nunca por
         # URL — URL vinda do modelo é URL influenciada pelo texto do paciente.
@@ -1358,6 +1393,95 @@ def remover_mcp_do_cliente(cliente_id: int, apelido: str):
     with _conectar() as conn:
         conn.execute("DELETE FROM cliente_mcps WHERE cliente_id = %s AND apelido = %s",
                      (cliente_id, apelido))
+
+
+def listar_conectores_http_do_cliente(cliente_id: int, so_ativos: bool = False,
+                                      so_atendimento: bool = False) -> list:
+    """Conectores HTTP deste cliente, com o token já decifrado.
+
+    Mesmo contrato de `listar_mcps_do_cliente`: `so_atendimento` é o que o
+    worker usa (só o liberado pro agente que fala com o paciente).
+    """
+    import cofre
+    filtros = ["cliente_id = %s"]
+    if so_ativos or so_atendimento:
+        filtros.append("ativo")
+    if so_atendimento:
+        filtros.append("no_atendimento")
+    with _conectar() as conn:
+        cur = conn.execute(
+            f"SELECT id, nome, descricao, metodo, url, cabecalhos_json, token_cifrado, "
+            f"token_header_nome, token_formato, parametros_json, ativo, no_atendimento "
+            f"FROM cliente_conectores_http WHERE {' AND '.join(filtros)} ORDER BY nome",
+            (cliente_id,),
+        )
+        linhas = cur.fetchall()
+    saida = []
+    for (i, nome, descricao, metodo, url, cabecalhos_json, cifrado,
+         token_header_nome, token_formato, parametros_json, ativo, atend) in linhas:
+        try:
+            token = cofre.decifrar(cifrado) if cifrado else ""
+        except Exception:  # noqa: BLE001 — cofre trocado não pode esconder o conector da tela
+            token = ""
+        try:
+            cabecalhos = json.loads(cabecalhos_json or "{}")
+        except (TypeError, ValueError):
+            cabecalhos = {}
+        try:
+            parametros = json.loads(parametros_json or "[]")
+        except (TypeError, ValueError):
+            parametros = []
+        saida.append({
+            "id": i, "nome": nome, "descricao": descricao, "metodo": metodo, "url": url,
+            "cabecalhos": cabecalhos, "token": token, "token_header_nome": token_header_nome,
+            "token_formato": token_formato, "parametros": parametros,
+            "ativo": ativo, "no_atendimento": atend,
+        })
+    return saida
+
+
+def salvar_conector_http_do_cliente(cliente_id: int, nome: str, descricao: str,
+                                    metodo: str, url: str, cabecalhos: dict | None = None,
+                                    token: str = "", token_header_nome: str = "Authorization",
+                                    token_formato: str = "Bearer {token}",
+                                    parametros: list | None = None,
+                                    ativo: bool = True, no_atendimento: bool = False):
+    """Cria ou atualiza. Token vazio não apaga o que já existe — mesma regra do
+    MCP: a tela reenvia o formulário inteiro, e campo em branco significa "não
+    mexi nisso"."""
+    import cofre
+    cifrado = cofre.cifrar(token) if (token and cofre.disponivel()) else ""
+    cabecalhos_json = json.dumps(cabecalhos or {}, ensure_ascii=False)
+    parametros_json = json.dumps(parametros or [], ensure_ascii=False)
+    with _conectar() as conn:
+        conn.execute(
+            """INSERT INTO cliente_conectores_http
+                   (cliente_id, nome, descricao, metodo, url, cabecalhos_json,
+                    token_cifrado, token_header_nome, token_formato, parametros_json,
+                    ativo, no_atendimento)
+               VALUES (%s, %s, %s, %s, %s, %s, NULLIF(%s,''), %s, %s, %s, %s, %s)
+               ON CONFLICT (cliente_id, nome) DO UPDATE SET
+                 descricao = EXCLUDED.descricao,
+                 metodo = EXCLUDED.metodo,
+                 url = EXCLUDED.url,
+                 cabecalhos_json = EXCLUDED.cabecalhos_json,
+                 token_cifrado = COALESCE(NULLIF(EXCLUDED.token_cifrado,''),
+                                          cliente_conectores_http.token_cifrado),
+                 token_header_nome = EXCLUDED.token_header_nome,
+                 token_formato = EXCLUDED.token_formato,
+                 parametros_json = EXCLUDED.parametros_json,
+                 ativo = EXCLUDED.ativo,
+                 no_atendimento = EXCLUDED.no_atendimento""",
+            (cliente_id, nome.strip(), (descricao or "").strip(), (metodo or "GET").strip().upper(),
+             url.strip(), cabecalhos_json, cifrado, (token_header_nome or "Authorization").strip(),
+             token_formato or "Bearer {token}", parametros_json, bool(ativo), bool(no_atendimento)),
+        )
+
+
+def remover_conector_http_do_cliente(cliente_id: int, nome: str):
+    with _conectar() as conn:
+        conn.execute("DELETE FROM cliente_conectores_http WHERE cliente_id = %s AND nome = %s",
+                     (cliente_id, nome))
 
 
 def definir_funil_ia(cliente_id: int, funil_id: int):

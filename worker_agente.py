@@ -37,6 +37,7 @@ import pika  # noqa: E402
 import agente_chat  # noqa: E402
 import agente_geral  # noqa: E402  (reaproveita as travas já testadas)
 import config  # noqa: E402
+import conector_http  # noqa: E402
 import db  # noqa: E402
 import kommo_cartao  # noqa: E402
 import mcp_cliente  # noqa: E402
@@ -780,6 +781,21 @@ def _ferramentas_dos_mcps(cliente: dict) -> tuple:
     return ferramentas, mapa
 
 
+def _ferramentas_dos_conectores_http(cliente: dict) -> tuple:
+    """Ferramentas dos conectores HTTP que ESTE cliente tem ligados pro
+    atendimento (mesmo contrato de `_ferramentas_dos_mcps`, mas sem sessão de
+    MCP nenhuma — é uma chamada HTTP direta, ver `conector_http.py`).
+
+    Devolve (lista_pro_modelo, mapa_nome -> conector). Só entram os marcados
+    como `no_atendimento`.
+    """
+    ferramentas, mapa = [], {}
+    for c in db.listar_conectores_http_do_cliente(cliente["id"], so_atendimento=True):
+        mapa[c["nome"]] = c
+        ferramentas.append(conector_http.ferramenta_schema(c))
+    return ferramentas, mapa
+
+
 def _ferramenta_enviar_arquivo(cliente: dict) -> dict | None:
     """Ferramenta de enviar arquivo, montada com o catálogo DESTE cliente.
 
@@ -814,9 +830,11 @@ def _ferramenta_enviar_arquivo(cliente: dict) -> dict | None:
 
 
 def _ferramentas_do_agente(cliente: dict) -> tuple:
-    """Handoff + arquivos + Kommo (nativo) + o que os MCPs do cliente oferecem.
-    (lista, mapa)."""
-    ferramentas, mapa = _ferramentas_dos_mcps(cliente)
+    """Handoff + arquivos + Kommo (nativo) + o que os MCPs e conectores HTTP do
+    cliente oferecem. (lista, mapa_mcp, mapa_conectores)."""
+    ferramentas, mapa_mcp = _ferramentas_dos_mcps(cliente)
+    ferramentas_http, mapa_conectores = _ferramentas_dos_conectores_http(cliente)
+    ferramentas = ferramentas + ferramentas_http
     extras = [FERRAMENTA_HUMANO]
     # As 7 ferramentas do Cartão do Lead entram sozinhas sempre que o cliente
     # tem Kommo cadastrado — não precisa mais ligar um MCP na aba Ferramentas
@@ -828,7 +846,7 @@ def _ferramentas_do_agente(cliente: dict) -> tuple:
     arquivo = _ferramenta_enviar_arquivo(cliente)
     if arquivo:
         extras.append(arquivo)
-    return ferramentas + extras, mapa
+    return ferramentas + extras, mapa_mcp, mapa_conectores
 
 
 def _system_prompt(cliente: dict) -> str:
@@ -900,7 +918,7 @@ def _responder(cliente: dict, contato: dict, texto: str, lead_kommo: dict | None
             ),
         })
 
-    ferramentas, mapa_mcp = _ferramentas_do_agente(cliente)
+    ferramentas, mapa_mcp, mapa_conectores = _ferramentas_do_agente(cliente)
 
     # Só busca credencial do Kommo se alguma ferramenta REALMENTE a pedir. Antes
     # isso dependia de FERRAMENTAS_PERMITIDAS, que ficou vazio quando as
@@ -940,6 +958,7 @@ def _responder(cliente: dict, contato: dict, texto: str, lead_kommo: dict | None
                 "worker", cliente["id"], nome,
                 lambda: _executar(nome, args, credenciais, cliente["id"],
                                   contato["id"], mapa_mcp,
+                                  mapa_conectores=mapa_conectores,
                                   cliente=cliente, contato=contato))
             mensagens.append({
                 "role": "tool", "tool_call_id": chamada.id, "content": resultado[:4000]
@@ -1030,6 +1049,7 @@ def processar_follow_up(cliente: dict, contato: dict) -> dict | None:
 
 def _executar(nome: str, args: dict, credenciais: dict, cliente_id: int,
               contato_id: int = 0, mapa_mcp: dict | None = None,
+              mapa_conectores: dict | None = None,
               cliente: dict | None = None, contato: dict | None = None) -> str:
     """Mesmas travas do painel: elas valem mais aqui, onde o pedido veio de fora."""
     try:
@@ -1133,6 +1153,12 @@ def _executar(nome: str, args: dict, credenciais: dict, cliente_id: int,
                     apelido=m["apelido"], credenciais=extra)
             except mcp_cliente.McpIndisponivel as e:
                 return f"erro: {e}"
+
+        # Ferramenta de um conector HTTP genérico ligado a este cliente — sem
+        # sessão, sem MCP, só a chamada direta (ver `conector_http.py`).
+        c = (mapa_conectores or {}).get(nome)
+        if c:
+            return conector_http.chamar(c, args)
 
         # Defesa em profundidade: mesmo que uma ferramenta fora da lista chegue
         # aqui (bug nosso, ou mudança no MCP), ela não executa.
