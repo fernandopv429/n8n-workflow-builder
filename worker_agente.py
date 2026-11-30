@@ -1060,7 +1060,10 @@ def _executar(nome: str, args: dict, credenciais: dict, cliente_id: int,
             item = db.obter_midia(cliente_id, str(args.get("nome") or ""))
             if not item:
                 return "erro: não existe arquivo com esse nome neste cliente"
-            instancia = (cliente or {}).get("evolution_instancia") or ""
+            # "_instancia_atual" é o número que recebeu ESTA conversa (ver
+            # `processar`) — com mais de um WhatsApp por cliente, o arquivo
+            # tem que sair por ele, não pelo principal do cadastro.
+            instancia = (cliente or {}).get("_instancia_atual") or (cliente or {}).get("evolution_instancia") or ""
             numero = (contato or {}).get("id_whatsapp") or ""
             if not instancia or not numero:
                 return "erro: sem instância do WhatsApp ou número do paciente"
@@ -1212,6 +1215,14 @@ def processar(payload: dict) -> dict:
         if cliente is None:
             raise ValueError(f"cliente {cliente_id} não existe")
 
+    # Um cliente pode ter mais de um WhatsApp ligado (28/11/2026) — a resposta
+    # (e qualquer arquivo que o agente mande durante esta conversa) tem que
+    # sair pelo MESMO número que recebeu a mensagem, não pelo "principal" do
+    # cadastro, senão o paciente que escreveu pra linha de suporte veria a
+    # resposta chegar da linha comercial. Sem instância no payload (teste
+    # manual via cliente_id), cai na principal mesmo.
+    cliente = {**cliente, "_instancia_atual": instancia or cliente.get("evolution_instancia") or ""}
+
     id_whatsapp = str(payload["id_whatsapp"])
     mensagem_id = str(payload.get("mensagem_id") or "")
     texto = (payload.get("texto") or "").strip()
@@ -1329,7 +1340,7 @@ def processar(payload: dict) -> dict:
             cliente_id, "sistema",
             f"[worker] {id_whatsapp} pediu reset — {apagadas} mensagens apagadas.")
         return {"cliente_id": cliente_id,
-                "instancia": cliente.get("evolution_instancia") or instancia,
+                "instancia": cliente.get("_instancia_atual") or instancia,
                 "id_whatsapp": id_whatsapp, "texto": RESPOSTA_RESET,
                 "mensagem_id": mensagem_id}
 
@@ -1360,7 +1371,7 @@ def processar(payload: dict) -> dict:
         db.salvar_mensagem_agente(contato["id"], "user", rotulo or "[mídia não lida]")
         db.salvar_mensagem_agente(contato["id"], "assistant", aviso)
         return {"cliente_id": cliente_id,
-                "instancia": cliente.get("evolution_instancia") or instancia,
+                "instancia": cliente.get("_instancia_atual") or instancia,
                 "id_whatsapp": id_whatsapp, "texto": aviso,
                 "mensagem_id": mensagem_id}
 
@@ -1375,7 +1386,7 @@ def processar(payload: dict) -> dict:
         "cliente_id": cliente_id,
         # a instância volta no payload porque é ela que o node do Evolution usa
         # pra saber por qual número enviar — o trilho de saída não consulta banco
-        "instancia": cliente.get("evolution_instancia") or instancia,
+        "instancia": cliente.get("_instancia_atual") or instancia,
         "id_whatsapp": id_whatsapp,
         "texto": resposta,
         "mensagem_id": mensagem_id,

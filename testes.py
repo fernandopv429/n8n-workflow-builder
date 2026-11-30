@@ -2230,6 +2230,87 @@ def teste_conector_http_chamar_nunca_levanta_excecao():
     assert resultado.startswith("erro:"), resultado
 
 
+def teste_processar_responde_pela_instancia_que_recebeu_nao_pela_principal():
+    """Mais de um WhatsApp no mesmo agente (28/11/2026): se o cliente tem a
+    instância 'principal' cadastrada mas a mensagem chegou por OUTRA (uma
+    segunda linha), a resposta tem que sair pela que recebeu — senão o
+    paciente que escreveu pra linha de suporte veria a resposta chegar da
+    linha comercial."""
+    import db
+    import worker_agente as w
+
+    originais = {
+        "por_instancia": db.obter_cliente_por_instancia,
+        "contato": db.obter_ou_criar_contato,
+        "salvar": db.salvar_mensagem_agente,
+        "lead": db.obter_lead_kommo,
+        "permite_ia": w._lead_permite_ia,
+        "responder": w._responder,
+        "dedup": db.registrar_mensagem_processada,
+    }
+    db.registrar_mensagem_processada = lambda mid, cid: True
+    db.obter_cliente_por_instancia = lambda inst: {
+        "id": 1, "agente_ativo": True, "evolution_instancia": "a5-principal",
+        "tag_ia_ativa": "IA ATIVA", "kommo_funil_id": 0}
+    db.obter_ou_criar_contato = lambda cid, tel, nome="": {
+        "id": 9, "cliente_id": cid, "id_whatsapp": tel, "status": "IA", "criado_agora": False}
+    db.salvar_mensagem_agente = lambda *a: None
+    db.obter_lead_kommo = lambda cid, tel: None
+    w._lead_permite_ia = lambda cliente, contato: True
+    w._responder = lambda cliente, contato, texto, lead_kommo=None: "resposta de teste"
+    try:
+        r = w.processar({"instancia": "a5-suporte", "id_whatsapp": "5511999999999",
+                         "texto": "oi", "mensagem_id": "M1"})
+        assert r["instancia"] == "a5-suporte", (
+            "respondeu pela instância errada: " + repr(r["instancia"]))
+    finally:
+        db.obter_cliente_por_instancia = originais["por_instancia"]
+        db.obter_ou_criar_contato = originais["contato"]
+        db.salvar_mensagem_agente = originais["salvar"]
+        db.obter_lead_kommo = originais["lead"]
+        w._lead_permite_ia = originais["permite_ia"]
+        w._responder = originais["responder"]
+        db.registrar_mensagem_processada = originais["dedup"]
+
+
+def teste_enviar_arquivo_usa_a_instancia_da_conversa_atual():
+    """Mesmo raciocínio do teste acima, mas pra ferramenta `enviar_arquivo`:
+    ela lê `cliente['_instancia_atual']` (a instância desta conversa,
+    montada em `processar`), não `evolution_instancia` (a principal do
+    cadastro) — senão o arquivo sairia pelo número errado quando o cliente
+    tem mais de um WhatsApp."""
+    import db
+    import evolution_client
+    import pocketbase_client
+    import worker_agente as w
+
+    originais = {
+        "midia": db.obter_midia,
+        "log": db.registrar_log,
+        "url_midia": pocketbase_client.url_midia,
+        "enviar": evolution_client.enviar_midia,
+    }
+    chamadas = []
+    db.obter_midia = lambda cid, nome: {
+        "nome": "tabela", "pb_record_id": "r1", "pb_filename": "f1",
+        "mimetype": "application/pdf", "nome_original": "tabela.pdf"}
+    db.registrar_log = lambda *a: None
+    pocketbase_client.url_midia = lambda rid, fname: "https://pb.exemplo/arquivo.pdf"
+    evolution_client.enviar_midia = lambda instancia, *a: chamadas.append(instancia)
+    try:
+        cliente = {"id": 1, "evolution_instancia": "a5-principal", "_instancia_atual": "a5-suporte"}
+        contato = {"id_whatsapp": "5511999999999"}
+        resultado = w._executar("enviar_arquivo", {"nome": "tabela"}, {}, 1,
+                                cliente=cliente, contato=contato)
+        assert chamadas == ["a5-suporte"], chamadas
+        assert resultado.startswith("ok:"), resultado
+    finally:
+        db.obter_midia = originais["midia"]
+        db.registrar_log = originais["log"]
+        pocketbase_client.url_midia = originais["url_midia"]
+        evolution_client.enviar_midia = originais["enviar"]
+
+
 TESTES = [
     teste_conector_http_substitui_placeholder_e_resto_vira_query_string,
     teste_conector_http_metodo_de_escrita_manda_resto_como_corpo_json,
@@ -2237,6 +2318,8 @@ TESTES = [
     teste_conector_http_sem_token_nao_manda_cabecalho_de_autenticacao,
     teste_conector_http_ferramenta_schema_marca_obrigatorios,
     teste_conector_http_chamar_nunca_levanta_excecao,
+    teste_processar_responde_pela_instancia_que_recebeu_nao_pela_principal,
+    teste_enviar_arquivo_usa_a_instancia_da_conversa_atual,
     teste_fromme_distingue_disparo_de_intervencao,
     teste_lead_do_funil_sem_tag_e_ativado_na_hora,
     teste_funil_restringe_onde_o_agente_atua,

@@ -870,14 +870,19 @@ document.getElementById('abas').addEventListener('click', ev => {
 // Sem isto a pessoa escaneia e fica olhando um código morto, sem saber se deu
 // certo — foi o que o Fernando descreveu em 07/10/2026.
 let timerQr = null;
+// Mais de um WhatsApp por cliente (28/11/2026): o polling do QR precisa saber
+// de QUAL instância, senão o QR de uma sobrescreve o estado do polling da outra.
+let qrAlvoInstancia = null;
 
 function pararQr() {
   if (timerQr) { clearInterval(timerQr); timerQr = null; }
+  qrAlvoInstancia = null;
 }
 
-function mostrarQr(r) {
+function mostrarQr(instancia, r) {
   pararQr();
-  const alvo = document.getElementById('wpp-qr');
+  qrAlvoInstancia = instancia;
+  const alvo = document.getElementById(`wpp-qr-${instancia}`);
   if (!alvo) return;
   if (!r.qr_base64) {
     alvo.innerHTML = '<div class="vazio">Instância criada, mas sem QR — clique em "Gerar outro QR".</div>';
@@ -888,21 +893,24 @@ function mostrarQr(r) {
     <p class="hint">No celular que vai atender: WhatsApp → Aparelhos conectados →
       Conectar aparelho.</p>
     <img src="${r.qr_base64}" alt="QR code" style="max-width:280px;border-radius:8px">
-    <p class="hint" id="qr-estado">Aguardando leitura… o código expira em ${expira}s.</p>`;
+    <p class="hint" id="qr-estado-${instancia}">Aguardando leitura… o código expira em ${expira}s.</p>`;
 
   const cliente = clienteAtualId;
   let restante = expira;
   timerQr = setInterval(async () => {
-    if (clienteAtualId !== cliente || abaAtual !== 'whatsapp') { pararQr(); return; }
+    if (clienteAtualId !== cliente || abaAtual !== 'whatsapp' || qrAlvoInstancia !== instancia) {
+      pararQr(); return;
+    }
     restante -= 3;
-    const estado = document.getElementById('qr-estado');
+    const estado = document.getElementById(`qr-estado-${instancia}`);
     if (!estado) { pararQr(); return; }
 
     let d;
     try { d = await (await fetch(`/clientes/${cliente}/whatsapp`)).json(); }
     catch (e) { return; }
 
-    if (d.status === 'open') {
+    const atual = (d.instancias || []).find(i => i.instancia === instancia);
+    if (atual && atual.status === 'open') {
       pararQr();
       carregarLogs();
       carregarWhatsapp();     // redesenha já como "Conectado"
@@ -946,25 +954,42 @@ async function carregarWhatsapp() {
       <button type="button" class="handoff-botao" id="btn-salvar-follow-up">Salvar</button>
     </div>`;
 
-  if (d.status === 'nao configurada') {
-    caixa.innerHTML = chave + `<div class="vazio">Este cliente ainda não tem número de WhatsApp.</div>
-      <button type="button" class="handoff-botao" id="btn-criar-wpp">Criar instância e conectar</button>`;
-  } else {
-    const ok = d.status === 'open';
+  // Um cliente pode ter mais de um número ligado (28/11/2026) — cada um com
+  // seu próprio status/QR/botões, por isso a lista em vez de um bloco só.
+  const instancias = d.instancias || [];
+  const linhas = instancias.length ? instancias.map(inst => {
+    const ok = inst.status === 'open';
     // Webhook diferente do esperado é a falha silenciosa clássica: a instância
     // conecta, recebe mensagem e não entrega a ninguém.
-    const webhookOk = !d.webhook || d.webhook === d.webhook_esperado;
-    caixa.innerHTML = chave + `
-      <div class="consumo-total">${ok ? 'Conectado' : 'Desconectado'}
-        <span class="opcional">instância ${escaparHtml(d.instancia)}</span></div>
-      ${webhookOk ? '' : `<div class="alerta-fila">O webhook desta instância aponta para
-        <code>${escaparHtml(d.webhook)}</code>, não para o trilho. Mensagem que chegar
-        não vai pro agente. Clique abaixo para corrigir.</div>`}
-      <button type="button" class="handoff-botao" id="btn-criar-wpp">
-        ${ok ? 'Reapontar o webhook' : 'Conectar (mostrar QR)'}</button>
-      ${ok ? '<button type="button" class="handoff-botao" id="btn-desconectar-wpp">Desconectar</button>' : ''}
-      <div id="wpp-qr"></div>`;
-  }
+    const webhookOk = !inst.webhook || inst.webhook === d.webhook_esperado;
+    return `
+      <div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border)">
+        <div class="consumo-total" style="font-size:16px;margin-bottom:6px">
+          ${escaparHtml(inst.apelido) || '<span class="opcional">(sem apelido)</span>'}
+          ${inst.principal ? '<span class="opcional">· principal</span>' : ''}
+          — ${ok ? 'Conectado' : 'Desconectado'}
+          <span class="opcional">instância ${escaparHtml(inst.instancia)}</span>
+        </div>
+        ${webhookOk ? '' : `<div class="alerta-fila">O webhook desta instância aponta para
+          <code>${escaparHtml(inst.webhook)}</code>, não para o trilho. Mensagem que chegar
+          não vai pro agente. Clique abaixo para corrigir.</div>`}
+        <button type="button" class="handoff-botao btn-reconectar-wpp" data-instancia="${escaparHtml(inst.instancia)}">
+          ${ok ? 'Reapontar o webhook' : 'Conectar (mostrar QR)'}</button>
+        ${ok ? `<button type="button" class="handoff-botao btn-desconectar-wpp" data-instancia="${escaparHtml(inst.instancia)}">Desconectar</button>` : ''}
+        <button type="button" class="handoff-botao btn-remover-wpp" data-instancia="${escaparHtml(inst.instancia)}">Remover</button>
+        <div id="wpp-qr-${escaparHtml(inst.instancia)}"></div>
+      </div>`;
+  }).join('') : '<div class="vazio">Este cliente ainda não tem número de WhatsApp.</div>';
+
+  caixa.innerHTML = chave + `
+    <div style="margin-top:16px">
+      <strong>WhatsApp conectados</strong>
+      ${linhas}
+      <div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border)">
+        <input type="text" id="wpp-novo-apelido" placeholder="apelido (ex: Comercial, Suporte)">
+        <button type="button" class="handoff-botao" id="btn-criar-wpp">+ Adicionar número</button>
+      </div>
+    </div>`;
 
   document.getElementById('btn-liga-agente').addEventListener('click', async (ev) => {
     const b = ev.target; b.disabled = true;
@@ -989,30 +1014,70 @@ async function carregarWhatsapp() {
 
   document.getElementById('btn-criar-wpp').addEventListener('click', async (ev) => {
     const b = ev.target; b.disabled = true; b.textContent = 'aguarde…';
-    const resp = await fetch(`/clientes/${clienteAtualId}/whatsapp`, { method: 'POST' });
+    const apelido = document.getElementById('wpp-novo-apelido').value.trim();
+    const resp = await fetch(`/clientes/${clienteAtualId}/whatsapp`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ apelido }),
+    });
     const r = await resp.json();
-    b.disabled = false;
-    if (!resp.ok) { b.textContent = `erro: ${r.error}`; return; }
+    b.disabled = false; b.textContent = '+ Adicionar número';
+    if (!resp.ok) { alert(`erro: ${r.error}`); return; }
     carregarLogs();
-    if (r.conectada) { carregarWhatsapp(); return; }
-    mostrarQr(r);
-    b.textContent = 'Gerar outro QR';
+    await carregarWhatsapp();
+    mostrarQr(r.instancia, r);
   });
 
-  const btnDesconectar = document.getElementById('btn-desconectar-wpp');
-  if (btnDesconectar) {
-    btnDesconectar.addEventListener('click', async (ev) => {
-      if (!confirm('Desconectar o WhatsApp deste cliente? O paciente vai parar de '
-        + 'ser atendido até alguém escanear o QR de novo — o cadastro e o histórico '
-        + 'continuam intactos.')) return;
+  document.querySelectorAll('.btn-reconectar-wpp').forEach((btn) => {
+    btn.addEventListener('click', async (ev) => {
+      const instancia = ev.target.dataset.instancia;
+      const b = ev.target; b.disabled = true; b.textContent = 'aguarde…';
+      const resp = await fetch(`/clientes/${clienteAtualId}/whatsapp/reconectar`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ instancia }),
+      });
+      const r = await resp.json();
+      b.disabled = false;
+      if (!resp.ok) { b.textContent = `erro: ${r.error}`; return; }
+      carregarLogs();
+      if (r.conectada) { carregarWhatsapp(); return; }
+      mostrarQr(instancia, r);
+      b.textContent = 'Gerar outro QR';
+    });
+  });
+
+  document.querySelectorAll('.btn-desconectar-wpp').forEach((btn) => {
+    btn.addEventListener('click', async (ev) => {
+      const instancia = ev.target.dataset.instancia;
+      if (!confirm(`Desconectar '${instancia}'? O paciente vai parar de ser atendido até alguém `
+        + 'escanear o QR de novo — o cadastro e o histórico continuam intactos.')) return;
       const b = ev.target; b.disabled = true; b.textContent = 'desconectando…';
-      const resp = await fetch(`/clientes/${clienteAtualId}/whatsapp/desconectar`, { method: 'POST' });
+      const resp = await fetch(`/clientes/${clienteAtualId}/whatsapp/desconectar`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ instancia }),
+      });
       const r = await resp.json();
       if (!resp.ok) { b.disabled = false; b.textContent = `erro: ${r.error}`; return; }
       carregarLogs();
       carregarWhatsapp();
     });
-  }
+  });
+
+  document.querySelectorAll('.btn-remover-wpp').forEach((btn) => {
+    btn.addEventListener('click', async (ev) => {
+      const instancia = ev.target.dataset.instancia;
+      if (!confirm(`Remover '${instancia}' definitivamente deste cliente? Isso apaga a instância `
+        + 'da Evolution — não dá pra desfazer, só criar outra do zero.')) return;
+      const b = ev.target; b.disabled = true; b.textContent = 'removendo…';
+      const resp = await fetch(`/clientes/${clienteAtualId}/whatsapp`, {
+        method: 'DELETE', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ instancia }),
+      });
+      const r = await resp.json();
+      if (!resp.ok) { b.disabled = false; b.textContent = `erro: ${r.error}`; return; }
+      carregarLogs();
+      carregarWhatsapp();
+    });
+  });
 }
 
 // --- Agente geral ----------------------------------------------------------

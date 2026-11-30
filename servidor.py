@@ -111,6 +111,10 @@ ROTA_CLIENTE_RESTAURAR_PROMPT = re.compile(r"^/clientes/(\d+)/restaurar-prompt$"
 # mensagem e não entrega a ninguém, o que parece "o agente não respondeu".
 ROTA_CLIENTE_WHATSAPP = re.compile(r"^/clientes/(\d+)/whatsapp$")
 ROTA_CLIENTE_WHATSAPP_DESCONECTAR = re.compile(r"^/clientes/(\d+)/whatsapp/desconectar$")
+# Mais de um WhatsApp no mesmo agente (28/11/2026): POST em ROTA_CLIENTE_WHATSAPP
+# agora SEMPRE cria uma instância ADICIONAL; reconectar uma que já existe (QR
+# novo, reapontar webhook) precisa dizer qual, por isso a rota própria.
+ROTA_CLIENTE_WHATSAPP_RECONECTAR = re.compile(r"^/clientes/(\d+)/whatsapp/reconectar$")
 ROTA_CLIENTE_ATIVO = re.compile(r"^/clientes/(\d+)/ativo$")
 # Follow-up agendado: se o paciente para de responder depois de uma mensagem
 # da IA, ela tenta reengajar sozinha — tempo de espera configurável por
@@ -432,18 +436,20 @@ class Handler(BaseHTTPRequestHandler):
 
         m = ROTA_CLIENTE_WHATSAPP.match(self.path)
         if m:
-            cliente = db.obter_cliente(int(m.group(1)))
-            nome = (cliente or {}).get("evolution_instancia") or ""
-            if not nome or not evolution_client.disponivel():
-                self._responder_json(200, {"instancia": nome, "status": "nao configurada"})
+            cliente_id = int(m.group(1))
+            instancias = db.listar_instancias_evolution_do_cliente(cliente_id)
+            if not evolution_client.disponivel():
+                self._responder_json(200, {"instancias": instancias})
                 return
-            try:
-                self._responder_json(200, {
-                    "instancia": nome, "status": evolution_client.status(nome),
-                    "webhook": evolution_client.obter_webhook(nome),
-                    "webhook_esperado": evolution_client.url_do_trilho()})
-            except evolution_client.EvolutionError as e:
-                self._responder_json(200, {"instancia": nome, "status": f"erro: {e}"})
+            saida = []
+            for inst in instancias:
+                try:
+                    saida.append({**inst, "status": evolution_client.status(inst["instancia"]),
+                                 "webhook": evolution_client.obter_webhook(inst["instancia"])})
+                except evolution_client.EvolutionError as e:
+                    saida.append({**inst, "status": f"erro: {e}"})
+            self._responder_json(200, {"instancias": saida,
+                                       "webhook_esperado": evolution_client.url_do_trilho()})
             return
 
         if ROTA_GERAL.match(self.path):
@@ -944,13 +950,9 @@ class Handler(BaseHTTPRequestHandler):
         m = ROTA_CLIENTE_WHATSAPP_DESCONECTAR.match(self.path)
         if m:
             cliente_id = int(m.group(1))
-            cliente = db.obter_cliente(cliente_id)
-            if cliente is None:
-                self._responder_json(404, {"error": "cliente não encontrado"})
-                return
-            nome = cliente.get("evolution_instancia")
+            nome = str(self._ler_corpo().get("instancia", "")).strip()
             if not nome or not evolution_client.disponivel():
-                self._responder_json(400, {"error": "este cliente não tem WhatsApp conectado"})
+                self._responder_json(400, {"error": "informe a instância a desconectar"})
                 return
             try:
                 evolution_client.desconectar_instancia(nome)
@@ -965,6 +967,31 @@ class Handler(BaseHTTPRequestHandler):
             self._responder_json(200, {"desconectado": True})
             return
 
+        m = ROTA_CLIENTE_WHATSAPP_RECONECTAR.match(self.path)
+        if m:
+            cliente_id = int(m.group(1))
+            nome = str(self._ler_corpo().get("instancia", "")).strip()
+            if not nome or not evolution_client.disponivel():
+                self._responder_json(400, {"error": "informe a instância a reconectar"})
+                return
+            try:
+                # reaponta o webhook (idempotente) e devolve QR novo — o
+                # anterior expira em ~40s, então pedir outro é o caso comum
+                evolution_client.definir_webhook(nome)
+                estado = evolution_client.status(nome)
+                if estado == "open":
+                    self._responder_json(200, {"nome": nome, "status": estado, "conectada": True,
+                                               "webhook": evolution_client.url_do_trilho()})
+                    return
+                qr = evolution_client.obter_qr(nome)
+                self._responder_json(200, {"nome": nome, "status": estado, "conectada": False,
+                                           "webhook": evolution_client.url_do_trilho(), **qr})
+                return
+            except evolution_client.EvolutionError as e:
+                db.registrar_log(cliente_id, "erro", f"Evolution: {e}")
+                self._responder_json(502, {"error": str(e)})
+                return
+
         m = ROTA_CLIENTE_WHATSAPP.match(self.path)
         if m:
             cliente_id = int(m.group(1))
@@ -976,31 +1003,26 @@ class Handler(BaseHTTPRequestHandler):
                 self._responder_json(503, {"error": "EVOLUTION_URL/EVOLUTION_APIKEY não configuradas"})
                 return
 
-            nome = (cliente.get("evolution_instancia")
-                    or evolution_client.nome_da_instancia(cliente["cliente_nome"]))
+            # Sempre cria uma instância NOVA (mais de um WhatsApp por cliente,
+            # 28/11/2026) — reconectar uma já existente é ROTA_CLIENTE_WHATSAPP_RECONECTAR.
+            # `apelido` diferencia o nome quando o cliente já tem instância(s):
+            # sem ele, duas chamadas pro mesmo cliente colidiriam no mesmo slug.
+            apelido = str(self._ler_corpo().get("apelido", "")).strip()
+            base = f"{cliente['cliente_nome']} {apelido}".strip()
+            nome = evolution_client.nome_da_instancia(base)
+            if evolution_client.existe(nome):
+                self._responder_json(
+                    409, {"error": f"já existe uma instância '{nome}' — use um apelido "
+                                   "diferente pra distinguir deste cliente"})
+                return
             try:
-                if not evolution_client.existe(nome):
-                    criada = evolution_client.criar_instancia(nome)
-                    db.definir_instancia_evolution(cliente_id, nome)
-                    db.registrar_log(
-                        cliente_id, "sistema",
-                        f"Instância de WhatsApp '{nome}' criada na Evolution, com o webhook "
-                        f"já apontado pro trilho ({criada['webhook']}). Falta escanear o QR.")
-                    self._responder_json(200, {**criada, "novo": True})
-                    return
-
-                # já existe: reaponta o webhook (idempotente) e devolve QR novo —
-                # o anterior expira em ~40s, então pedir outro é o caso comum
-                evolution_client.definir_webhook(nome)
-                db.definir_instancia_evolution(cliente_id, nome)
-                estado = evolution_client.status(nome)
-                if estado == "open":
-                    self._responder_json(200, {"nome": nome, "status": estado, "conectada": True,
-                                               "webhook": evolution_client.url_do_trilho()})
-                    return
-                qr = evolution_client.obter_qr(nome)
-                self._responder_json(200, {"nome": nome, "status": estado, "conectada": False,
-                                           "webhook": evolution_client.url_do_trilho(), **qr})
+                criada = evolution_client.criar_instancia(nome)
+                db.adicionar_instancia_evolution(cliente_id, nome, apelido)
+                db.registrar_log(
+                    cliente_id, "sistema",
+                    f"Instância de WhatsApp '{nome}' criada na Evolution, com o webhook "
+                    f"já apontado pro trilho ({criada['webhook']}). Falta escanear o QR.")
+                self._responder_json(200, {**criada, "novo": True, "instancia": nome})
                 return
             except evolution_client.EvolutionError as e:
                 db.registrar_log(cliente_id, "erro", f"Evolution: {e}")
@@ -1329,6 +1351,24 @@ class Handler(BaseHTTPRequestHandler):
             self._responder_json(200, {"removido": True})
             return
 
+        m = ROTA_CLIENTE_WHATSAPP.match(self.path)
+        if m:
+            cliente_id = int(m.group(1))
+            nome = str(self._ler_corpo().get("instancia", "")).strip()
+            if not nome:
+                self._responder_json(400, {"error": "informe a instância a remover"})
+                return
+            if evolution_client.disponivel():
+                try:
+                    evolution_client.remover_instancia(nome)
+                except Exception as e:  # noqa: BLE001 — já pode ter sido removida na Evolution
+                    db.registrar_log(cliente_id, "erro",
+                                     f"'{nome}' não saiu da Evolution (segue removida do painel): {e}")
+            db.remover_instancia_evolution(cliente_id, nome)
+            db.registrar_log(cliente_id, "sistema", f"WhatsApp '{nome}' desligado deste cliente.")
+            self._responder_json(200, {"removido": True})
+            return
+
         m = ROTA_CONTATO_ID.match(self.path)
         if m:
             # Apaga o contato inteiro (mensagens e eventos de atendimento
@@ -1364,14 +1404,17 @@ class Handler(BaseHTTPRequestHandler):
         # Arquivar revoga as chaves do projeto. Sem isso a chave do cliente
         # continuaria valendo e gastando depois de ele sair do painel — e
         # ninguém lembra de limpar isso à mão no site da OpenAI.
-        if cliente.get("evolution_instancia") and evolution_client.disponivel():
-            try:
-                evolution_client.remover_instancia(cliente["evolution_instancia"])
-                relatorio.append(f"instância '{cliente['evolution_instancia']}' removida da Evolution")
-            except Exception as e:  # noqa: BLE001
-                relatorio.append(
-                    f"ATENÇÃO: a instância '{cliente['evolution_instancia']}' continua na "
-                    f"Evolution, conectada ao WhatsApp do cliente: {e}")
+        if evolution_client.disponivel():
+            # Mais de um WhatsApp por cliente (28/11/2026) — apaga TODAS as
+            # instâncias ligadas, não só a principal (clientes.evolution_instancia).
+            for inst in db.listar_instancias_evolution_do_cliente(cliente_id):
+                try:
+                    evolution_client.remover_instancia(inst["instancia"])
+                    relatorio.append(f"instância '{inst['instancia']}' removida da Evolution")
+                except Exception as e:  # noqa: BLE001
+                    relatorio.append(
+                        f"ATENÇÃO: a instância '{inst['instancia']}' continua na "
+                        f"Evolution, conectada ao WhatsApp do cliente: {e}")
 
         if cliente.get("openai_projeto_id"):
             try:

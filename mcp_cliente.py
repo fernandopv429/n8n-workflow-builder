@@ -255,6 +255,16 @@ def _multi_inquilino_pelo_workflow(wf: dict) -> bool:
 # porta pra isso (30/10/2026, a pedido do Fernando).
 PATH_SEMPRE_ATIVO_NO_CHAT = "kommo-completo"
 
+# Cache em memória (27/11/2026): a instância já tem mais de 150 workflows, e
+# `catalogo()` baixa o detalhe completo de CADA um pra achar quem tem
+# mcpTrigger — um `get_workflow` por linha da instância inteira, não só dos
+# MCPs. Sem cache isso é ~100s de round-trips toda vez que a aba Ferramentas
+# abre. MCP novo/renomeado no n8n é raro, então TTL igual ao de
+# `listar_ferramentas` (5 min) é folgado pra esse caso e resolve a demora.
+TTL_CATALOGO_SEGUNDOS = 300
+
+_cache_catalogo: dict = {}  # "catalogo" -> (expira_em, achados)
+
 
 def catalogo() -> list:
     """Todos os MCPs que existem no n8n, descobertos pelos próprios workflows
@@ -267,7 +277,14 @@ def catalogo() -> list:
     Também devolve `autenticado`, porque hoje só o do Kommo exige token: os
     outros respondem pra qualquer um que saiba a URL, e isso precisa ficar
     visível na hora de escolher.
+
+    Cacheada por `TTL_CATALOGO_SEGUNDOS` (ver comentário acima) — erro também
+    fica fora do cache, mesmo raciocínio de `listar_ferramentas`.
     """
+    em_cache = _cache_catalogo.get("catalogo")
+    if em_cache and em_cache[0] > time.monotonic():
+        return [dict(a) for a in em_cache[1]]
+
     from n8n_client import N8nClient
 
     cliente = N8nClient()
@@ -292,7 +309,9 @@ def catalogo() -> list:
                 # o catálogo monta uma tela e oito round-trips a travariam
                 "multi_inquilino": _multi_inquilino_pelo_workflow(wf),
             })
-    return sorted(achados, key=lambda x: x["nome"])
+    achados = sorted(achados, key=lambda x: x["nome"])
+    _cache_catalogo["catalogo"] = (time.monotonic() + TTL_CATALOGO_SEGUNDOS, achados)
+    return [dict(a) for a in achados]
 
 
 def _multi_inquilino(ferramentas: list) -> bool:

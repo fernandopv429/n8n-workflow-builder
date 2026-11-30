@@ -212,6 +212,33 @@ def garantir_schema():
             )
         """)
 
+        # Mais de um WhatsApp no mesmo agente (28/11/2026, pedido do Fernando:
+        # ex. linha comercial + linha de suporte do mesmo cliente). Até aqui
+        # `clientes.evolution_instancia` era UNIQUE e 1:1 — essa tabela vira a
+        # fonte de verdade (1 cliente -> N instâncias); a coluna antiga
+        # continua existindo como "instância principal", ver
+        # `listar_instancias_evolution_do_cliente`.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS cliente_instancias_evolution (
+                id SERIAL PRIMARY KEY,
+                cliente_id INTEGER NOT NULL REFERENCES clientes(id) ON DELETE CASCADE,
+                instancia TEXT NOT NULL UNIQUE,
+                apelido TEXT NOT NULL DEFAULT '',
+                criado_em TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+        """)
+        # Backfill de quem já tinha uma instância (coluna antiga) antes desta
+        # tabela existir. ON CONFLICT DO NOTHING: idempotente, roda em todo
+        # restart sem duplicar quem já foi migrado — mesmo cuidado da nota em
+        # 31/10/2026 logo abaixo, que travou o schema inteiro por não ser
+        # segura pra rodar de novo.
+        conn.execute("""
+            INSERT INTO cliente_instancias_evolution (cliente_id, instancia)
+            SELECT id, evolution_instancia FROM clientes
+            WHERE evolution_instancia IS NOT NULL
+            ON CONFLICT (instancia) DO NOTHING
+        """)
+
         # Arquivos que o agente pode ENVIAR: vídeo de preparo de exame, PDF de
         # orientação, tabela de preço. O agente escolhe pelo `nome`, nunca por
         # URL — URL vinda do modelo é URL influenciada pelo texto do paciente.
@@ -1131,12 +1158,18 @@ def definir_projeto_openai(cliente_id: int, projeto_id: str, api_key_cifrada: st
 
 
 def obter_cliente_por_instancia(instancia: str) -> dict:
-    """De qual cliente é esta instância do Evolution. Devolve {} se nenhuma."""
+    """De qual cliente é esta instância do Evolution. Devolve {} se nenhuma.
+
+    Join em `cliente_instancias_evolution` (28/11/2026), não mais comparação
+    direta com `clientes.evolution_instancia` — um cliente pode ter mais de
+    uma instância agora, e essa coluna só guarda a principal."""
     if not instancia:
         return {}
     with _conectar() as conn:
         cur = conn.execute(
-            "SELECT * FROM clientes WHERE evolution_instancia = %s", (instancia,)
+            "SELECT c.* FROM clientes c "
+            "JOIN cliente_instancias_evolution i ON i.cliente_id = c.id "
+            "WHERE i.instancia = %s", (instancia,)
         )
         linha = cur.fetchone()
         return _linha_para_cliente(cur, linha) if linha else {}
@@ -1482,6 +1515,69 @@ def remover_conector_http_do_cliente(cliente_id: int, nome: str):
     with _conectar() as conn:
         conn.execute("DELETE FROM cliente_conectores_http WHERE cliente_id = %s AND nome = %s",
                      (cliente_id, nome))
+
+
+def listar_instancias_evolution_do_cliente(cliente_id: int) -> list:
+    """Todos os números de WhatsApp (instâncias Evolution) ligados a este
+    cliente — um cliente pode ter mais de um (pedido do Fernando, 28/11/2026:
+    linha comercial e linha de suporte no mesmo agente, por exemplo).
+
+    `principal` marca qual delas está em `clientes.evolution_instancia`: é a
+    que o follow-up proativo usa (processar_follow_up, em worker_agente.py),
+    por não ter conversa em andamento que diga qual número manter."""
+    with _conectar() as conn:
+        r = conn.execute(
+            "SELECT evolution_instancia FROM clientes WHERE id = %s", (cliente_id,)
+        ).fetchone()
+        principal = (r[0] if r else "") or ""
+        cur = conn.execute(
+            "SELECT instancia, apelido, criado_em FROM cliente_instancias_evolution "
+            "WHERE cliente_id = %s ORDER BY criado_em", (cliente_id,),
+        )
+        return [{"instancia": i, "apelido": a, "criado_em": c.isoformat(),
+                "principal": i == principal} for i, a, c in cur.fetchall()]
+
+
+def adicionar_instancia_evolution(cliente_id: int, instancia: str, apelido: str = ""):
+    """Liga mais um número de WhatsApp a este cliente. A primeira instância
+    de um cliente vira a principal automaticamente (clientes.evolution_instancia)
+    — ver `listar_instancias_evolution_do_cliente`."""
+    instancia = instancia.strip()
+    with _conectar() as conn:
+        conn.execute(
+            "INSERT INTO cliente_instancias_evolution (cliente_id, instancia, apelido) "
+            "VALUES (%s, %s, %s) ON CONFLICT (instancia) DO NOTHING",
+            (cliente_id, instancia, (apelido or "").strip()),
+        )
+        conn.execute(
+            "UPDATE clientes SET evolution_instancia = %s, atualizado_em = now() "
+            "WHERE id = %s AND evolution_instancia IS NULL",
+            (instancia, cliente_id),
+        )
+
+
+def remover_instancia_evolution(cliente_id: int, instancia: str):
+    """Desliga um número deste cliente. Se era a principal, promove a
+    instância restante mais antiga (ou limpa o campo, se não sobrou
+    nenhuma) — sem isso o follow-up proativo ficaria apontando pra um
+    número que não existe mais."""
+    with _conectar() as conn:
+        conn.execute(
+            "DELETE FROM cliente_instancias_evolution WHERE cliente_id = %s AND instancia = %s",
+            (cliente_id, instancia),
+        )
+        atual = conn.execute(
+            "SELECT evolution_instancia FROM clientes WHERE id = %s", (cliente_id,)
+        ).fetchone()
+        if atual and atual[0] == instancia:
+            proxima = conn.execute(
+                "SELECT instancia FROM cliente_instancias_evolution "
+                "WHERE cliente_id = %s ORDER BY criado_em LIMIT 1", (cliente_id,),
+            ).fetchone()
+            conn.execute(
+                "UPDATE clientes SET evolution_instancia = %s, atualizado_em = now() WHERE id = %s",
+                (proxima[0] if proxima else None, cliente_id),
+            )
 
 
 def definir_funil_ia(cliente_id: int, funil_id: int):
