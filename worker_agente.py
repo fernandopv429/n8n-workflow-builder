@@ -289,6 +289,24 @@ def _fora_do_funil(cliente: dict, pipeline_id) -> bool:
     return bool(funil and pipeline_id and int(pipeline_id) != funil)
 
 
+def etapa_ia_de(cliente: dict) -> int:
+    """Etapa do funil em que a tag de IA é marcada. 0 = qualquer etapa."""
+    try:
+        return int((cliente or {}).get("kommo_etapa_ia_id") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _fora_da_etapa(cliente: dict, status_id) -> bool:
+    """True quando há etapa configurada E o lead comprovadamente está em outra.
+
+    Mesma filosofia do funil: `status_id` desconhecido NÃO bloqueia — calar
+    por falta de informação derrubaria lead legítimo em silêncio.
+    """
+    etapa = etapa_ia_de(cliente)
+    return bool(etapa and status_id and int(status_id) != etapa)
+
+
 def _provisionar_tag_ia_ativa(cliente: dict, contato: dict) -> None:
     """Primeira mensagem de um contato novo (`contato["criado_agora"]`): se o
     cliente tem Kommo e existe um lead com este telefone, já marca a tag
@@ -342,6 +360,15 @@ def _provisionar_tag_ia_ativa(cliente: dict, contato: dict) -> None:
             db.registrar_log(cliente["id"], "sistema",
                              f"[worker] contato novo {tel}: lead {lead.get('id')} está no "
                              f"funil {pipeline_id}, fora do funil do agente — sem tag, IA não atende.")
+            return
+        if _fora_da_etapa(cliente, status_id):
+            # espelho salvo mesmo assim; quando o lead ENTRAR na etapa, o
+            # webhook do Kommo (servidor._processar_lead_kommo) marca a tag.
+            db.salvar_lead_kommo(cliente["id"], tel, lead["id"], tags, status_id, pipeline_id)
+            db.registrar_log(cliente["id"], "sistema",
+                             f"[worker] contato novo {tel}: lead {lead.get('id')} está na "
+                             f"etapa {status_id}, fora da etapa configurada — sem tag; a IA "
+                             "ativa quando ele entrar na etapa certa.")
             return
         tag_ia = tag_ia_de(cliente)
         if tag_ia in tags or TAG_TRANSFERIDO_ATENDENTE in tags:

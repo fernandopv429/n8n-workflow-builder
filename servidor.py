@@ -285,6 +285,7 @@ class Handler(BaseHTTPRequestHandler):
             tag_ia = worker_agente.tag_ia_de(cliente_fn)
             if (tag_ia not in tags
                     and not worker_agente._fora_do_funil(cliente_fn, pipeline_id)
+                    and not worker_agente._fora_da_etapa(cliente_fn, status_id)
                     and worker_agente.TAG_TRANSFERIDO_ATENDENTE not in tags):
                 resultado = kommo_cartao.adicionar_tag(
                     credenciais["kommo_domain"], credenciais["access_token"],
@@ -311,6 +312,31 @@ class Handler(BaseHTTPRequestHandler):
             }
         if not mudancas:
             return  # webhook chegou (ex: edição de campo que não rastreamos) mas nada que importa mudou
+        if "etapa" in mudancas:
+            # Lead ENTROU na etapa configurada: é agora que a IA passa a valer
+            # para ele. Só acontece quando há etapa configurada — sem ela, a
+            # primeira mensagem já marcou, e re-marcar a cada movimentação
+            # desfaria a decisão de quem tirou a tag à mão.
+            cliente_fn = db.obter_cliente(cliente_id) or {}
+            tag_ia = worker_agente.tag_ia_de(cliente_fn)
+            if (tag_ia and worker_agente.etapa_ia_de(cliente_fn)
+                    and not worker_agente._fora_da_etapa(cliente_fn, status_id)
+                    and not worker_agente._fora_do_funil(cliente_fn, pipeline_id)
+                    and tag_ia not in tags
+                    and worker_agente.TAG_TRANSFERIDO_ATENDENTE not in tags):
+                resultado = kommo_cartao.adicionar_tag(
+                    credenciais["kommo_domain"], credenciais["access_token"],
+                    str(lead_id), tag_ia, ", ".join(tags))
+                if resultado.startswith("erro"):
+                    db.registrar_log(cliente_id, "erro",
+                                     f"[webhook kommo] lead {lead_id} entrou na etapa da IA, "
+                                     f"mas a tag falhou: {resultado}")
+                else:
+                    tags = json.loads(resultado).get("tags_agora", tags + [tag_ia])
+                    mudancas["tags"] = {"antes": anterior["tags"], "depois": tags}
+                    db.registrar_log(cliente_id, "sistema",
+                                     f"[webhook kommo] lead {lead_id} entrou na etapa da IA "
+                                     f"({status_id}): tag '{tag_ia}' marcada.")
         db.salvar_lead_kommo(cliente_id, telefone, int(lead_id), tags, status_id, pipeline_id)
         db.registrar_evento_lead_kommo(cliente_id, lead_id, telefone, "mudou", mudancas)
         db.registrar_log(cliente_id, "sistema",
@@ -530,11 +556,19 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:  # noqa: BLE001 — Kommo fora não derruba a tela
                 self._responder_json(502, {"error": f"Kommo não respondeu: {str(e)[:200]}"})
                 return
-            funis = [{"id": f["id"], "nome": f.get("name", "")}
-                     for f in (d.get("_embedded") or {}).get("pipelines") or []]
+            pipelines = (d.get("_embedded") or {}).get("pipelines") or []
+            funis = [{"id": f["id"], "nome": f.get("name", "")} for f in pipelines]
+            # Etapas por funil, do MESMO payload (vêm embutidas): é o que
+            # permite o select de etapa sem outra chamada ao Kommo.
+            etapas = {str(f["id"]): [{"id": e["id"], "nome": e.get("name", "")}
+                                     for e in (f.get("_embedded") or {}).get("statuses") or []]
+                      for f in pipelines}
+            cli = db.obter_cliente(cliente_id) or {}
             self._responder_json(200, {
                 "funis": funis,
-                "selecionado": int((db.obter_cliente(cliente_id) or {}).get("kommo_funil_id") or 0),
+                "etapas": etapas,
+                "selecionado": int(cli.get("kommo_funil_id") or 0),
+                "etapa_selecionada": int(cli.get("kommo_etapa_ia_id") or 0),
             })
             return
 
@@ -698,14 +732,28 @@ class Handler(BaseHTTPRequestHandler):
                 except (TypeError, ValueError):
                     funil = 0
                 db.definir_funil_ia(cliente_id, funil)
+            etapa = 0
+            if "etapa_id" in corpo:
+                try:
+                    etapa = int(corpo.get("etapa_id") or 0)
+                except (TypeError, ValueError):
+                    etapa = 0
+                # Etapa pertence a um funil: com "todos os funis" ela não
+                # significa nada e guardá-la só criaria um filtro fantasma.
+                if not funil:
+                    etapa = 0
+                db.definir_etapa_ia(cliente_id, etapa)
             db.registrar_log(cliente_id, "sistema",
                              f"Tag de IA ativa agora é '{atual or '(sem tag)'}'"
                              + (f", restrita ao funil {funil}" if funil else ", valendo em todos os funis")
+                             + (f", etapa {etapa}" if etapa else "")
                              + ". Vale para as próximas marcações; leads já marcados "
                                "com o nome anterior continuam como estão.")
+            cli = db.obter_cliente(cliente_id) or {}
             self._responder_json(200, {
                 "tag": atual,
-                "funil_id": int((db.obter_cliente(cliente_id) or {}).get("kommo_funil_id") or 0),
+                "funil_id": int(cli.get("kommo_funil_id") or 0),
+                "etapa_id": int(cli.get("kommo_etapa_ia_id") or 0),
             })
             return
 

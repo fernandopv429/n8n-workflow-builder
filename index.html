@@ -1974,11 +1974,13 @@ async function montarTagIa() {
 
   // Funis vêm do próprio Kommo: digitar id de funil na mão erra, igual path
   // de MCP. Cliente sem Kommo recebe lista vazia e o select nem aparece.
-  let funis = [], funilSel = 0;
+  let funis = [], funilSel = 0, etapas = {}, etapaSel = 0;
   try {
     const f = await (await fetch(`/clientes/${clienteAtualId}/funis`)).json();
     funis = f.funis || [];
     funilSel = f.selecionado || 0;
+    etapas = f.etapas || {};
+    etapaSel = f.etapa_selecionada || 0;
   } catch (e) { /* Kommo fora: segue sem o select */ }
 
   const semTag = tag === '';
@@ -1988,7 +1990,9 @@ async function montarTagIa() {
       Troque se a sua equipe já usa outro nome no CRM, ou desmarque para não
       usar tag nenhuma: aí a IA responde qualquer lead e quem decide é só o
       status aqui do Atendimento. O funil restringe onde o agente atua: lead
-      de outro funil não é respondido nem recebe tag.</p>
+      de outro funil não é respondido nem recebe tag. A etapa afina mais:
+      escolhida uma, a tag só é marcada no lead que está nela — e quem entrar
+      na etapa depois ganha a tag na hora, pelo webhook do Kommo.</p>
     <div class="linha" style="gap:8px; align-items:center; flex-wrap:wrap">
       <label class="opcional"><input type="checkbox" id="tag-ia-usar"
              ${semTag ? '' : 'checked'}> usar tag</label>
@@ -2000,6 +2004,12 @@ async function montarTagIa() {
         ${funis.map(f => `<option value="${f.id}" ${f.id === funilSel ? 'selected' : ''}>
           ${escaparHtml(f.nome)}</option>`).join('')}
       </select>` : ''}
+      ${funis.length ? `<select id="etapa-ia" style="max-width:260px"
+          title="Etapa do funil em que a tag é marcada">
+        <option value="0">todas as etapas</option>
+        ${(etapas[String(funilSel)] || []).map(e => `<option value="${e.id}"
+          ${e.id === etapaSel ? 'selected' : ''}>${escaparHtml(e.nome)}</option>`).join('')}
+      </select>` : ''}
       <button type="button" class="handoff-botao" id="btn-tag-ia">Salvar</button>
       <span id="tag-ia-aviso" class="opcional"></span>
     </div>`;
@@ -2008,6 +2018,17 @@ async function montarTagIa() {
   // parecer que o nome digitado vale pra alguma coisa
   document.getElementById('tag-ia-usar').addEventListener('change', ev => {
     document.getElementById('tag-ia').disabled = !ev.target.checked;
+  });
+
+  // Trocar o funil troca o cardápio de etapas — e volta pra "todas", porque
+  // uma etapa de outro funil não significa nada no novo.
+  const selFunil = document.getElementById('funil-ia');
+  if (selFunil) selFunil.addEventListener('change', () => {
+    const sel = document.getElementById('etapa-ia');
+    if (!sel) return;
+    const lista = etapas[String(Number(selFunil.value) || 0)] || [];
+    sel.innerHTML = '<option value="0">todas as etapas</option>' +
+      lista.map(e => `<option value="${e.id}">${escaparHtml(e.nome)}</option>`).join('');
   });
 
   document.getElementById('btn-tag-ia').addEventListener('click', async (ev) => {
@@ -2019,6 +2040,7 @@ async function montarTagIa() {
         tag: document.getElementById('tag-ia-usar').checked
           ? document.getElementById('tag-ia').value : '',
         funil_id: Number((document.getElementById('funil-ia') || {}).value || 0),
+        etapa_id: Number((document.getElementById('etapa-ia') || {}).value || 0),
       }),
     });
     const d = await r.json();

@@ -109,6 +109,13 @@ def garantir_schema():
         # pedido do Fernando).
         conn.execute("ALTER TABLE clientes ADD COLUMN IF NOT EXISTS "
                      "kommo_funil_id BIGINT NOT NULL DEFAULT 0")
+        # Etapa do funil em que a tag de IA ATIVA é marcada. 0 = qualquer
+        # etapa. Sem isto a tag caía em TODO lead do funil que mandasse
+        # mensagem; com a etapa, o lead só é marcado quando está (ou entra)
+        # na fase escolhida — o resto do funil fica com os humanos
+        # (02/12/2026, a pedido do Fernando).
+        conn.execute("ALTER TABLE clientes ADD COLUMN IF NOT EXISTS "
+                     "kommo_etapa_ia_id BIGINT NOT NULL DEFAULT 0")
         # Migração 15/10/2026 (clonado->ativo) + 30/10/2026 (drop de
         # workflow_novo_id/url) já rodaram com sucesso e cumpriram o papel —
         # REMOVIDAS em 31/10/2026 depois de descobrir que elas travavam TODO
@@ -1585,6 +1592,13 @@ def definir_funil_ia(cliente_id: int, funil_id: int):
     with _conectar() as conn:
         conn.execute("UPDATE clientes SET kommo_funil_id = %s WHERE id = %s",
                      (int(funil_id or 0), cliente_id))
+
+
+def definir_etapa_ia(cliente_id: int, etapa_id: int):
+    """Restringe a marcação da tag de IA a uma etapa do funil. 0 = todas."""
+    with _conectar() as conn:
+        conn.execute("UPDATE clientes SET kommo_etapa_ia_id = %s WHERE id = %s",
+                     (int(etapa_id or 0), cliente_id))
 
 
 def contato_tem_resposta_do_agente(contato_id: int) -> bool:
