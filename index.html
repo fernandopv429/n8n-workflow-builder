@@ -1724,7 +1724,9 @@ async function carregarFerramentas() {
       </div>
     </div>
 
-    <h3 style="margin-top:28px">Conectores HTTP</h3>
+    <h3 style="margin-top:28px; display:flex; align-items:center; gap:8px">
+      <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#9747FF" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"></circle><ellipse cx="12" cy="12" rx="4" ry="9.5"></ellipse><path d="M2.8 9h18.4M2.8 15h18.4"></path></svg>
+      Conectores HTTP</h3>
     <table class="tabela-consumo">
       <thead><tr><th>conector</th><th>no atendimento</th><th>ativo</th><th></th></tr></thead>
       <tbody>${linhasConectoresHttp || '<tr><td colspan="4">nenhum conector HTTP cadastrado.</td></tr>'}</tbody>
