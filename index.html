@@ -116,24 +116,41 @@
   .card h3 { margin: 0 0 8px; font-size: 14px; }
   ul.avisos { margin: 8px 0 0; padding-left: 18px; color: var(--muted); font-size: 13px; }
   small.hint { color: var(--muted); display: block; margin-top: 4px; }
-  /* Prompt em seções (04/12/2026): principais à esquerda, exemplos na
-     lateral — é a seção que mais molda o agente, merece altura própria. */
-  .secoes-layout { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-                   gap: 12px; align-items: start; margin-top: 10px; }
-  .secoes-principais { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-  .secao-card { border: 1px solid var(--border); border-radius: 10px;
-                background: var(--card); padding: 12px 14px; }
-  .secao-card > strong { display: block; }
-  .secao-card .secao-dica { color: var(--muted); font-size: 12.5px;
-                            display: block; margin: 2px 0 8px; }
-  .secao-card textarea { width: 100%; background: var(--bg); margin: 0; }
-  .secao-exemplos { position: sticky; top: 12px; border-color: var(--accent); }
-  .secao-exemplos textarea { min-height: 340px; }
-  @media (max-width: 900px) {
-    .secoes-layout { grid-template-columns: 1fr; }
-    .secao-exemplos { position: static; }
-    .secao-exemplos textarea { min-height: 160px; }
-  }
+  /* Prompt em seções (04/12/2026, visual do mock do Fernando): navegação
+     numerada à esquerda com check de preenchido; à direita o painel de borda
+     roxa edita a seção selecionada ou mostra o prompt completo montado. */
+  .pp-layout { display: grid; grid-template-columns: 280px minmax(0, 1fr);
+               gap: 14px; align-items: start; margin-top: 10px; }
+  .pp-nav { display: flex; flex-direction: column; gap: 8px; }
+  .pp-nav-card { display: flex; align-items: center; gap: 10px; text-align: left;
+                 border: 1px solid var(--border); border-radius: 10px;
+                 background: var(--card); padding: 10px 12px; cursor: pointer;
+                 color: var(--text); font: inherit; width: 100%; }
+  .pp-nav-card:hover { border-color: var(--muted); }
+  .pp-nav-card.ativa { border-color: var(--accent);
+                       box-shadow: 0 0 0 1px var(--accent); }
+  .pp-nav-icone { font-size: 18px; width: 26px; text-align: center; flex: none; }
+  .pp-nav-textos { min-width: 0; flex: 1; }
+  .pp-nav-textos strong { display: block; font-size: 13px; }
+  .pp-nav-textos span { display: block; color: var(--muted); font-size: 11.5px;
+                        line-height: 1.35; }
+  .pp-nav-check { flex: none; font-weight: bold; color: var(--accent);
+                  visibility: hidden; }
+  .pp-nav-card.preenchida .pp-nav-check { visibility: visible; }
+  .pp-painel { border: 1px solid var(--accent); border-radius: 12px;
+               background: var(--card); padding: 14px 16px; min-height: 420px; }
+  .pp-painel-topo { display: flex; justify-content: space-between;
+                    align-items: center; gap: 10px; margin-bottom: 12px; }
+  .pp-painel-topo strong { color: var(--accent); }
+  .pp-titulo-secao { font-weight: bold; margin-bottom: 2px; }
+  .pp-dica { color: var(--muted); font-size: 12.5px; margin-bottom: 10px; }
+  .pp-painel textarea { width: 100%; background: var(--bg); min-height: 300px; margin: 0; }
+  .pp-preview-secao { margin-bottom: 14px; }
+  .pp-preview-secao h4 { margin: 0 0 4px; font-size: 13.5px; }
+  .pp-preview-secao div { white-space: pre-wrap; border-bottom: 1px solid var(--border);
+                          padding-bottom: 10px; font-size: 13px; }
+  .pp-preview-vazia { color: var(--muted); font-style: italic; }
+  @media (max-width: 900px) { .pp-layout { grid-template-columns: 1fr; } }
   .opcional { color: var(--muted); font-weight: 400; }
 
   /* Abas da tela de gerenciamento */
@@ -603,32 +620,28 @@ async function carregarBriefing() {
     const botaoRestaurar = podeRestaurar
       ? '<button type="button" class="handoff-botao" id="botao-restaurar-prompt">Restaurar versão anterior</button>' : '';
 
-    // Formulário de seções: cards à esquerda, exemplos na lateral direita
-    // (pedido do Fernando, 04/12/2026 — a tela anterior era uma coluna só e
-    // ficou confusa). `rascunho` true = veio do "Organizar em seções"/modelo
-    // e AINDA não foi salvo — a pessoa revisa primeiro.
-    const ROWS_SECAO = { identidade: 3, dados_negocio: 5, objetivo: 2, fluxo: 5, regras: 4, humano: 2 };
-    const cardSecao = ([chave, titulo, dica], secoes) => `
-      <div class="secao-card">
-        <strong>${titulo}</strong>
-        <span class="secao-dica">${dica}</span>
-        <textarea id="secao-${chave}" rows="${ROWS_SECAO[chave] || 3}"
-                  placeholder="${dica}">${escaparHtml((secoes || {})[chave] || '')}</textarea>
-      </div>`;
+    // Formulário de seções (visual do mock do Fernando, 04/12/2026):
+    // navegação numerada à esquerda com ✓ nas preenchidas; painel à direita
+    // edita a seção clicada ou mostra o prompt completo com títulos coloridos.
+    // `rascunho` true = veio do "Organizar em seções"/modelo e AINDA não foi
+    // salvo — a pessoa revisa primeiro.
+    // Sem cor por seção, de propósito (04/12/2026): o mock de referência era
+    // só pela ESTRUTURA — a paleta segue o padrão do painel (roxo no ativo,
+    // no check e na borda; o resto neutro).
+    const ICONES_SECAO = { identidade: '👤', dados_negocio: '💼', objetivo: '🎯',
+                           fluxo: '📋', regras: '🛡️', humano: '👥', exemplos: '💬' };
 
-    const formSecoes = (secoes, rascunho) => `
-      <label>Prompt do agente, em seções — o texto final é montado na ordem dos cards</label>
+    const formSecoes = (rascunho) => `
+      <label>Prompt do agente, em seções — o texto final é montado na ordem da lista</label>
       ${rascunho ? '<p class="hint" style="color:#e0a738">Proposta de organização — revise cada seção e clique em Salvar. Nada foi gravado ainda.</p>' : ''}
-      <div class="secoes-layout">
-        <div class="secoes-principais">
-          ${SECOES_PROMPT.filter(([c]) => c !== 'exemplos').map(s => cardSecao(s, secoes)).join('')}
-        </div>
-        <div class="secao-card secao-exemplos">
-          <strong>Exemplos de resposta</strong>
-          <span class="secao-dica">2 ou 3 pares pergunta→resposta ideais, no tom
-            da casa. É a seção que mais molda o agente: ele imita o que lê aqui.</span>
-          <textarea id="secao-exemplos"
-                    placeholder="Cliente: quanto custa?&#10;Lia: Sai a partir de R$ X...&#10;&#10;Cliente: aceita troca?&#10;Lia: Aceitamos sim! ...">${escaparHtml((secoes || {}).exemplos || '')}</textarea>
+      <div class="pp-layout">
+        <div class="pp-nav" id="pp-nav"></div>
+        <div class="pp-painel">
+          <div class="pp-painel-topo">
+            <strong>✦ Prompt do agente</strong>
+            <button type="button" class="handoff-botao" id="pp-alternar">👁 Visualizar prompt completo</button>
+          </div>
+          <div id="pp-conteudo"></div>
         </div>
       </div>
       <div class="briefing-rodape">
@@ -636,7 +649,6 @@ async function carregarBriefing() {
         ${botaoRestaurar}
         <span id="prompt-aviso" class="opcional"></span>
       </div>
-      ${cliente.prompt_sugerido && !rascunho ? `<details><summary>Ver o prompt montado (o que o agente lê)</summary><div class="briefing-conteudo">${escaparHtml(cliente.prompt_sugerido)}</div></details>` : ''}
       ${blocoExtras}`;
 
     const formTextoLivre = () => `
@@ -658,18 +670,65 @@ async function carregarBriefing() {
       </div>`}
       ${blocoExtras}`;
 
-    const ligarSalvarSecoes = () => {
+    // O estado vive num objeto, não no DOM: só existe UM textarea por vez
+    // (o da seção selecionada), então trocar de seção sem guardar perderia
+    // o que foi digitado.
+    const ligarSecoes = (estado) => {
+      let ativa = SECOES_PROMPT[0][0];
+      let preview = false;
+      const nav = document.getElementById('pp-nav');
+      const conteudo = document.getElementById('pp-conteudo');
+      const alternar = document.getElementById('pp-alternar');
+
+      const renderNav = () => {
+        nav.innerHTML = SECOES_PROMPT.map(([chave, titulo, dica], i) => `
+          <button type="button" class="pp-nav-card${chave === ativa && !preview ? ' ativa' : ''}${(estado[chave] || '').trim() ? ' preenchida' : ''}" data-secao="${chave}">
+            <span class="pp-nav-icone">${ICONES_SECAO[chave]}</span>
+            <span class="pp-nav-textos"><strong>${i + 1}. ${titulo}</strong>
+              <span>${dica}</span></span>
+            <span class="pp-nav-check">✓</span>
+          </button>`).join('');
+        nav.querySelectorAll('.pp-nav-card').forEach(b => b.addEventListener('click', () => {
+          ativa = b.dataset.secao;
+          preview = false;
+          renderNav(); renderConteudo();
+        }));
+      };
+
+      const renderConteudo = () => {
+        if (preview) {
+          alternar.textContent = '✎ Voltar a editar';
+          conteudo.innerHTML = SECOES_PROMPT.map(([chave, titulo], i) => `
+            <div class="pp-preview-secao">
+              <h4>${i + 1}. ${titulo}</h4>
+              <div>${(estado[chave] || '').trim() ? escaparHtml(estado[chave]) : '<span class="pp-preview-vazia">(seção vazia — não entra no prompt)</span>'}</div>
+            </div>`).join('');
+          return;
+        }
+        alternar.textContent = '👁 Visualizar prompt completo';
+        const [chave, titulo, dica] = SECOES_PROMPT.find(([c]) => c === ativa);
+        const i = SECOES_PROMPT.findIndex(([c]) => c === ativa);
+        conteudo.innerHTML = `
+          <div class="pp-titulo-secao">${i + 1}. ${titulo}</div>
+          <div class="pp-dica">${dica}</div>
+          <textarea id="pp-editor" placeholder="${dica}">${escaparHtml(estado[chave] || '')}</textarea>`;
+        document.getElementById('pp-editor').addEventListener('input', (ev) => {
+          estado[chave] = ev.target.value;
+          renderNav();  // o ✓ acende/apaga na hora
+        });
+      };
+
+      alternar.addEventListener('click', () => { preview = !preview; renderNav(); renderConteudo(); });
+      renderNav();
+      renderConteudo();
+
       document.getElementById('botao-salvar-secoes').addEventListener('click', async (ev) => {
         const b = ev.target;
         const aviso = document.getElementById('prompt-aviso');
         b.disabled = true;
-        const secoes = {};
-        for (const [chave] of SECOES_PROMPT) {
-          secoes[chave] = (document.getElementById(`secao-${chave}`) || {}).value || '';
-        }
         const resp = await fetch(`/clientes/${clienteAtualId}/prompt-secoes`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ secoes }),
+          body: JSON.stringify({ secoes: estado }),
         });
         const corpo = await resp.json();
         b.disabled = false;
@@ -745,8 +804,8 @@ async function carregarBriefing() {
     };
 
     const montarModoSecoes = (secoes, rascunho) => {
-      caixa.innerHTML = formSecoes(secoes, rascunho);
-      ligarSalvarSecoes();
+      caixa.innerHTML = formSecoes(rascunho);
+      ligarSecoes({ ...(secoes || {}) });
       ligarComuns();
     };
 
