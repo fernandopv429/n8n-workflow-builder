@@ -1725,11 +1725,6 @@ async function carregarFerramentas() {
     </div>
 
     <h3 style="margin-top:28px">Conectores HTTP</h3>
-    <p class="hint">Pra integração que não é um MCP do n8n — uma API de terceiro, um
-      webhook, um serviço interno — cadastre direto o endpoint aqui. O agente chama como
-      uma ferramenta normal; qualquer parte da URL entre chaves (ex: <code>{codigo}</code>)
-      é preenchida com o parâmetro de mesmo nome, e o que sobrar vira query string (GET/DELETE)
-      ou corpo JSON (demais métodos).</p>
     <table class="tabela-consumo">
       <thead><tr><th>conector</th><th>no atendimento</th><th>ativo</th><th></th></tr></thead>
       <tbody>${linhasConectoresHttp || '<tr><td colspan="4">nenhum conector HTTP cadastrado.</td></tr>'}</tbody>
