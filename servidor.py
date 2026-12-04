@@ -798,6 +798,16 @@ class Handler(BaseHTTPRequestHandler):
             if not texto:
                 self._responder_json(400, {"error": "este cliente ainda não tem prompt pra organizar"})
                 return
+            # Trava aprendida no AlbaCar (04/12/2026): o fatiador lê no máximo
+            # ~12k caracteres — num prompt de 40k ele fatiou só o começo e a
+            # proposta salva perdeu 97% do conteúdo (recuperado pelo backup).
+            # Melhor recusar na porta do que organizar perdendo pedaço.
+            if len(texto) > 12000:
+                self._responder_json(400, {
+                    "error": f"prompt grande demais pro organizador automático "
+                             f"({len(texto)} caracteres; o limite é 12000) — "
+                             "organizar esse exige trabalho manual, por partes"})
+                return
             secoes = qa_atendimento.fatiar_prompt_em_secoes(texto)
             if not secoes:
                 self._responder_json(502, {"error": "falha ao organizar o prompt, tente de novo"})
