@@ -49,7 +49,6 @@ import agente_chat  # noqa: E402
 import agente_geral  # noqa: E402
 import db  # noqa: E402
 import kommo_cartao  # noqa: E402
-import mcp_cliente  # noqa: E402
 import worker_agente  # noqa: E402
 import mcp_kommo_client  # noqa: E402
 import monitor_fila  # noqa: E402
@@ -180,11 +179,8 @@ ROTA_GERAL_DEMANDANTES = re.compile(r"^/geral/demandantes$")
 # do resumo periódico de atendimento sem caçar JID na mão (ver index.html).
 ROTA_GERAL_GRUPOS = re.compile(r"^/geral/grupos$")
 ROTA_GERAL_DESCONECTAR = re.compile(r"^/geral/desconectar$")
-ROTA_MCPS_CATALOGO = re.compile(r"^/mcps$")
-ROTA_CLIENTE_MCPS = re.compile(r"^/clientes/(\d+)/mcps$")
-# Conector HTTP genérico (27/11/2026) — sem catálogo de descoberta automática
-# (não existe "n8n" pra escanear aqui, é cadastro manual), por isso só a rota
-# por cliente, sem equivalente a ROTA_MCPS_CATALOGO.
+# Conector HTTP genérico (27/11/2026) — cadastro manual, só a rota por cliente.
+# (As rotas de MCP do n8n saíram em 04/12/2026: conectores agora são nativos.)
 ROTA_CLIENTE_CONECTORES_HTTP = re.compile(r"^/clientes/(\d+)/conectores-http$")
 # Arquivos que o agente envia. O arquivo em si fica no PocketBase, com leitura
 # pública — por isso não há rota de download aqui: o painel tem senha e a
@@ -601,31 +597,6 @@ class Handler(BaseHTTPRequestHandler):
                 # Vira lista vazia + motivo, não erro: a tela cai pro campo de
                 # texto manual quando isto falha (ver index.html).
                 self._responder_json(200, {"grupos": [], "erro": str(e)})
-            return
-
-        if ROTA_MCPS_CATALOGO.match(self.path):
-            try:
-                catalogo = mcp_cliente.catalogo()
-            except Exception as e:  # noqa: BLE001 — n8n fora do ar é informação, não erro do painel
-                self._responder_json(200, {"mcps": [], "erro": str(e)[:200]})
-                return
-            # Quem já usa cada MCP: a tela precisa disso pra não deixar ligar a
-            # base de conhecimento de um cliente no agente de outro. O nome do
-            # MCP não diz de quem ele é, e um clique vazaria dado entre clientes.
-            usos = db.quem_usa_cada_mcp()
-            for m in catalogo:
-                m["em_uso_por"] = usos.get(m["path"], [])
-            self._responder_json(200, {"mcps": catalogo})
-            return
-
-        m = ROTA_CLIENTE_MCPS.match(self.path)
-        if m:
-            cliente_id = int(m.group(1))
-            ligados = db.listar_mcps_do_cliente(cliente_id)
-            # o token não volta pra tela: ela não precisa dele pra nada
-            for x in ligados:
-                x["tem_token"] = bool(x.pop("token", ""))
-            self._responder_json(200, {"mcps": ligados})
             return
 
         m = ROTA_CLIENTE_CONECTORES_HTTP.match(self.path)
@@ -1068,60 +1039,6 @@ class Handler(BaseHTTPRequestHandler):
                              f"{len(conteudo) // 1024} KB) disponível pro agente enviar.")
             self._responder_json(200, {"salvo": True, "nome": nome,
                                        "tamanho": len(conteudo)})
-            return
-
-        m = ROTA_CLIENTE_MCPS.match(self.path)
-        if m:
-            cliente_id = int(m.group(1))
-            if db.obter_cliente(cliente_id) is None:
-                self._responder_json(404, {"error": "cliente não encontrado"})
-                return
-            corpo = self._ler_corpo()
-            apelido = str(corpo.get("apelido", "")).strip()
-            path = str(corpo.get("path", "")).strip()
-            if not apelido or not path:
-                self._responder_json(400, {"error": "apelido e path são obrigatórios"})
-                return
-
-            # Testa ANTES de gravar: MCP que não responde cadastrado vira
-            # ferramenta quebrada na mão do agente, e a falha só aparece no meio
-            # de uma conversa com paciente.
-            token = (str(corpo.get("token", "")).strip()
-                     or ENV.get("MCP_TOKEN_INTERNO", "").strip())
-            teste = mcp_cliente.testar(path, token)
-            if not teste["ok"]:
-                self._responder_json(400, {"error": f"o MCP não respondeu: {teste['motivo']}"})
-                return
-
-            # Trava server-side, não só na tela: ligar um MCP que já é de outro
-            # cliente é vazamento de dado entre clientes, e a tela pode ser
-            # contornada. `compartilhada` é a saída explícita pra MCP que
-            # realmente serve todos (o do Kommo é multi-inquilino por desenho).
-            # MCP multi-inquilino não precisa de ninguém marcar nada: ele não
-            # guarda credencial dentro, recebe a de cada cliente na chamada.
-            # Exigir a marcação manual aqui treinaria o operador a marcar
-            # "serve a todos" por hábito — inclusive no MCP que não é.
-            if not bool(corpo.get("compartilhada")) and not teste.get("multi_inquilino"):
-                donos = [n for n in db.quem_usa_cada_mcp().get(path, [])
-                         if n != db.obter_cliente(cliente_id)["cliente_nome"]]
-                if donos:
-                    self._responder_json(409, {"error":
-                        f"esta ferramenta já é usada por {', '.join(donos)}. Se ela serve "
-                        "a todos os clientes, marque 'serve a todos' — senão o agente "
-                        "deste cliente passaria a ler dados do outro."})
-                    return
-
-            db.salvar_mcp_do_cliente(
-                cliente_id, apelido, path,
-                token=str(corpo.get("token", "")).strip(),
-                ativo=bool(corpo.get("ativo", True)),
-                no_atendimento=bool(corpo.get("no_atendimento", False)))
-            db.registrar_log(
-                cliente_id, "sistema",
-                f"Ferramenta '{apelido}' ({path}) ligada — {teste['quantidade']} "
-                f"ferramentas. No atendimento ao paciente: "
-                f"{'sim' if corpo.get('no_atendimento') else 'não, só no chat do painel'}.")
-            self._responder_json(200, {"salvo": True, **teste})
             return
 
         m = ROTA_CLIENTE_CONECTORES_HTTP.match(self.path)
@@ -1595,15 +1512,6 @@ class Handler(BaseHTTPRequestHandler):
                     db.registrar_log(cliente_id, "erro",
                                      f"arquivo removido do painel mas não do PocketBase: {e}")
             self._responder_json(200, {"removido": bool(record)})
-            return
-
-        m = ROTA_CLIENTE_MCPS.match(self.path)
-        if m:
-            apelido = str(self._ler_corpo().get("apelido", "")).strip()
-            db.remover_mcp_do_cliente(int(m.group(1)), apelido)
-            db.registrar_log(int(m.group(1)), "sistema",
-                             f"Ferramenta '{apelido}' desligada deste cliente.")
-            self._responder_json(200, {"removido": True})
             return
 
         m = ROTA_CLIENTE_CONECTORES_HTTP.match(self.path)
