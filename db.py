@@ -121,6 +121,13 @@ def garantir_schema():
         # cliente só antes de trocar geral (04/12/2026, a pedido do Fernando).
         conn.execute("ALTER TABLE clientes ADD COLUMN IF NOT EXISTS "
                      "modelo_agente TEXT NOT NULL DEFAULT ''")
+        # Prompt estruturado em seções (04/12/2026, Fase 1 do redesenho de
+        # prompt): NULL = prompt em texto livre (como sempre foi); preenchido,
+        # o texto de prompt_sugerido passa a ser MONTADO a partir das seções
+        # (ver montar_prompt_das_secoes) — o worker continua lendo só o texto
+        # montado, então nada muda pra ele.
+        conn.execute("ALTER TABLE clientes ADD COLUMN IF NOT EXISTS "
+                     "prompt_secoes JSONB")
         # Migração 15/10/2026 (clonado->ativo) + 30/10/2026 (drop de
         # workflow_novo_id/url) já rodaram com sucesso e cumpriram o papel —
         # REMOVIDAS em 31/10/2026 depois de descobrir que elas travavam TODO
@@ -398,6 +405,10 @@ def garantir_schema():
         conn.execute("ALTER TABLE qa_avaliacoes ADD COLUMN IF NOT EXISTS usada_em_sugestao BOOLEAN NOT NULL DEFAULT FALSE")
         conn.execute("ALTER TABLE clientes ADD COLUMN IF NOT EXISTS prompt_melhoria_sugerida TEXT")
         conn.execute("ALTER TABLE clientes ADD COLUMN IF NOT EXISTS prompt_melhoria_motivo TEXT")
+        # Quando o cliente usa prompt em seções, a sugestão de melhoria do QA
+        # também vem em seções (Fase 2, 04/12/2026) — aplicar preserva a
+        # estrutura em vez de rebaixar o prompt pra texto livre.
+        conn.execute("ALTER TABLE clientes ADD COLUMN IF NOT EXISTS prompt_melhoria_secoes JSONB")
         # Idempotência: o WhatsApp reentrega, e a fila reentrega no retry. Sem
         # esta trava o paciente recebe a mesma resposta duas vezes. O UNIQUE é a
         # garantia real — checar antes de processar é corrida, não trava.
@@ -559,6 +570,68 @@ def existe_contato(cliente_id: int, id_whatsapp: str) -> bool:
     return linha is not None
 
 
+# As 7 seções do prompt estruturado, NA ORDEM em que entram no texto final.
+# (chave, título, dica da tela). A ordem importa: identidade primeiro ancora a
+# persona; exemplos por último porque o modelo imita o que leu mais perto do
+# fim das instruções.
+SECOES_PROMPT = (
+    ("identidade", "Identidade e tom",
+     "Quem é a persona: nome, empresa, tom de voz."),
+    ("dados_negocio", "Dados do negócio",
+     "Endereço, horários, preços, links, formas de pagamento — só fatos."),
+    ("objetivo", "Objetivo da conversa",
+     "O que é sucesso: lead qualificado? agendamento? venda?"),
+    ("fluxo", "Fluxo de qualificação",
+     "As perguntas, em ordem, uma por vez — e o que fazer com cada resposta."),
+    ("regras", "Regras do negócio",
+     "O que nunca prometer; política de desconto; assuntos proibidos."),
+    ("humano", "Quando chamar humano",
+     "Gatilhos específicos deste cliente (os gerais o sistema já aplica)."),
+    ("exemplos", "Exemplos de resposta",
+     "2 ou 3 pares pergunta→resposta ideais, no tom da casa."),
+)
+
+
+def filtrar_secoes(secoes: dict) -> dict:
+    """Só as chaves conhecidas, com texto aparado. Chave desconhecida é
+    descartada em silêncio — vem de formulário, não de código."""
+    limpas = {}
+    for chave, _, _ in SECOES_PROMPT:
+        texto = str((secoes or {}).get(chave) or "").strip()
+        if texto:
+            limpas[chave] = texto
+    return limpas
+
+
+def montar_prompt_das_secoes(secoes: dict) -> str:
+    """Monta o texto final do prompt a partir das seções, na ordem canônica.
+    Seção vazia não vira título órfão — simplesmente não entra."""
+    partes = []
+    for chave, titulo, _ in SECOES_PROMPT:
+        texto = str((secoes or {}).get(chave) or "").strip()
+        if texto:
+            partes.append(f"### {titulo}\n{texto}")
+    return "\n\n".join(partes)
+
+
+def salvar_prompt_secoes(cliente_id: int, secoes: dict) -> str:
+    """Grava as seções E o texto montado delas em prompt_sugerido (com o
+    mesmo backup de um nível do definir_prompt). Devolve o texto montado.
+
+    prompt_sugerido continua sendo a única fonte que o worker lê — as seções
+    são a forma de EDITAR, não um segundo prompt que poderia divergir."""
+    limpas = filtrar_secoes(secoes)
+    montado = montar_prompt_das_secoes(limpas)
+    with _conectar() as conn:
+        conn.execute(
+            "UPDATE clientes SET prompt_secoes = %s, "
+            "prompt_anterior = prompt_sugerido, prompt_sugerido = %s, "
+            "atualizado_em = now() WHERE id = %s",
+            (json.dumps(limpas, ensure_ascii=False), montado, cliente_id),
+        )
+    return montado
+
+
 def definir_prompt(cliente_id: int, texto: str):
     """Grava o prompt do agente escrito à mão.
 
@@ -572,11 +645,17 @@ def definir_prompt(cliente_id: int, texto: str):
     inclusive pelo próprio agente geral no WhatsApp (ver
     restaurar_prompt_anterior). Só guarda UM nível (a troca anterior), não um
     histórico inteiro — é o suficiente pro caso de "acabei de estragar isso".
+
+    Escrever texto livre APAGA prompt_secoes: as seções descrevem um texto que
+    acabou de deixar de existir, e seções velhas ao lado de texto novo é
+    exatamente a divergência que a Fase 1 quer impedir. A tela volta ao modo
+    texto livre, e "Organizar em seções" refaz a estrutura quando quiserem.
     """
     with _conectar() as conn:
         conn.execute(
             "UPDATE clientes SET prompt_anterior = prompt_sugerido, "
-            "prompt_sugerido = %s, atualizado_em = now() WHERE id = %s",
+            "prompt_sugerido = %s, prompt_secoes = NULL, "
+            "atualizado_em = now() WHERE id = %s",
             (texto, cliente_id),
         )
 
@@ -596,9 +675,12 @@ def restaurar_prompt_anterior(cliente_id: int) -> bool:
         if not linha or linha[1] is None:
             return False
         atual, anterior = linha
+        # O texto restaurado pode não corresponder às seções gravadas — e
+        # seções que descrevem outro texto são pior que nenhuma: a tela
+        # mostraria uma estrutura que o agente não está usando.
         conn.execute(
             "UPDATE clientes SET prompt_sugerido = %s, prompt_anterior = %s, "
-            "atualizado_em = now() WHERE id = %s",
+            "prompt_secoes = NULL, atualizado_em = now() WHERE id = %s",
             (anterior, atual, cliente_id),
         )
     return True
@@ -744,12 +826,17 @@ def marcar_qa_usada_em_sugestao(ids: list):
         )
 
 
-def salvar_sugestao_melhoria_prompt(cliente_id: int, prompt_sugerido: str, motivo: str):
+def salvar_sugestao_melhoria_prompt(cliente_id: int, prompt_sugerido: str,
+                                    motivo: str, secoes: dict | None = None):
+    """`secoes` presente = a sugestão veio estruturada (cliente usa prompt em
+    seções); aplicar deve ir por salvar_prompt_secoes, não por texto livre."""
     with _conectar() as conn:
         conn.execute(
             "UPDATE clientes SET prompt_melhoria_sugerida = %s, prompt_melhoria_motivo = %s, "
-            "atualizado_em = now() WHERE id = %s",
-            (prompt_sugerido, motivo, cliente_id),
+            "prompt_melhoria_secoes = %s, atualizado_em = now() WHERE id = %s",
+            (prompt_sugerido, motivo,
+             json.dumps(secoes, ensure_ascii=False) if secoes else None,
+             cliente_id),
         )
 
 
@@ -757,7 +844,7 @@ def descartar_sugestao_melhoria_prompt(cliente_id: int):
     with _conectar() as conn:
         conn.execute(
             "UPDATE clientes SET prompt_melhoria_sugerida = NULL, prompt_melhoria_motivo = NULL, "
-            "atualizado_em = now() WHERE id = %s",
+            "prompt_melhoria_secoes = NULL, atualizado_em = now() WHERE id = %s",
             (cliente_id,),
         )
 

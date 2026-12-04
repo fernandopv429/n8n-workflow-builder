@@ -1015,6 +1015,29 @@ def _resumo_da_conversa(cliente: dict, contato_id: int) -> str:
         return estado["resumo"]
 
 
+DIAS_SEMANA_PT = ("segunda-feira", "terça-feira", "quarta-feira",
+                  "quinta-feira", "sexta-feira", "sábado", "domingo")
+
+
+def _contexto_do_momento(contato: dict, agora=None) -> str:
+    """Dia da semana, data e hora de Brasília + nome do contato, injetados a
+    cada resposta (Fase 3, 04/12/2026). Acaba com 'bom dia' às 22h e deixa o
+    agente usar o nome sem a pessoa repetir. Vai como system no FIM da
+    conversa, não no prompt principal: lá em cima quebraria o cache de prefixo
+    da OpenAI a cada minuto."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    agora = agora or datetime.now(ZoneInfo("America/Sao_Paulo"))
+    frase = (f"Contexto de agora: {DIAS_SEMANA_PT[agora.weekday()]}, "
+             f"{agora.strftime('%d/%m/%Y %H:%M')} em Brasília — cumprimente "
+             "de acordo com a hora.")
+    nome = str((contato or {}).get("nome") or "").strip()
+    if nome:
+        frase += f" O contato se identifica no WhatsApp como '{nome}'."
+    return frase
+
+
 def _mensagem_de_resumo(resumo: str) -> dict:
     return {
         "role": "system",
@@ -1048,6 +1071,11 @@ def _responder(cliente: dict, contato: dict, texto: str, lead_kommo: dict | None
     ultima = historico[-1] if historico else None
     if texto and not (ultima and ultima["role"] == "user" and ultima["conteudo"] == texto):
         mensagens.append({"role": "user", "content": texto})
+
+    # No fim da conversa, não no prompt: lá em cima o relógio quebraria o
+    # cache de prefixo da OpenAI a cada minuto. Antes da nota de lead — ela
+    # fica por último de propósito, pra ser o que o modelo leu mais recente.
+    mensagens.append({"role": "system", "content": _contexto_do_momento(contato)})
 
     # Sem isto o modelo tem que descobrir o lead sozinho via ferramenta — e
     # na falta de um jeito confiável de achar, já inventou o telefone do
@@ -1154,6 +1182,7 @@ def gerar_follow_up(cliente: dict, contato: dict) -> str:
     if resumo:
         mensagens.append(_mensagem_de_resumo(resumo))
     mensagens += [{"role": m["role"], "content": m["conteudo"]} for m in historico]
+    mensagens.append({"role": "system", "content": _contexto_do_momento(contato)})
     mensagens.append({"role": "system", "content": INSTRUCAO_FOLLOW_UP})
     resposta = _criar_conversa(
         _cliente_openai(cliente), model=modelo_de(cliente), messages=mensagens,

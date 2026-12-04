@@ -508,14 +508,62 @@ async function carregarBriefing() {
   const podeGerarSugestao = qa.contagem >= qa.limiar;
 
   {
-    caixa.innerHTML = `
-      <label for="campo-prompt">Prompt do agente — é com ele que o agente fala com o paciente</label>
-      <textarea id="campo-prompt" rows="10" placeholder="Escreva aqui, ou cole um briefing no chat abaixo para gerar automaticamente.">${escaparHtml(cliente.prompt_sugerido || '')}</textarea>
-      <div class="briefing-rodape">
-        <button type="button" class="handoff-botao" id="botao-salvar-prompt">Salvar prompt</button>
-        ${podeRestaurar ? '<button type="button" class="handoff-botao" id="botao-restaurar-prompt">Restaurar versão anterior</button>' : ''}
-        <span id="prompt-aviso" class="opcional"></span>
-      </div>
+    // Fase 1 do prompt estruturado (04/12/2026): mesmas 7 seções e ordem de
+    // db.SECOES_PROMPT. Duplicadas aqui porque o formulário renderiza direto
+    // do /clientes/{id} que a tela já buscou, sem outra chamada.
+    const SECOES_PROMPT = [
+      ['identidade', 'Identidade e tom', 'Quem é a persona: nome, empresa, tom de voz.'],
+      ['dados_negocio', 'Dados do negócio', 'Endereço, horários, preços, links, formas de pagamento — só fatos.'],
+      ['objetivo', 'Objetivo da conversa', 'O que é sucesso: lead qualificado? agendamento? venda?'],
+      ['fluxo', 'Fluxo de qualificação', 'As perguntas, em ordem, uma por vez — e o que fazer com cada resposta.'],
+      ['regras', 'Regras do negócio', 'O que nunca prometer; política de desconto; assuntos proibidos.'],
+      ['humano', 'Quando chamar humano', 'Gatilhos específicos deste cliente (os gerais o sistema já aplica).'],
+      ['exemplos', 'Exemplos de resposta', '2 ou 3 pares pergunta→resposta ideais, no tom da casa.'],
+    ];
+    const temSecoes = cliente.prompt_secoes && Object.keys(cliente.prompt_secoes).length > 0;
+
+    // Modelos por nicho (Fase 3): ponto de partida pro formulário de seções —
+    // o que está entre [colchetes] é pra trocar pelos dados reais antes de salvar.
+    const TEMPLATES_NICHO = {
+      'Clínica': {
+        identidade: '[Nome da atendente], assistente da [Clínica] — acolhedora, clara e objetiva, sem jargão médico.',
+        dados_negocio: 'Endereço: [endereço]. Atendimento: [dias e horários]. Convênios: [lista ou "particular"]. Valores a partir de [valor]. Agendamento: [link ou "por aqui mesmo"].',
+        objetivo: 'Agendar avaliação. Sucesso = nome completo + procedimento de interesse + dia/horário escolhido.',
+        fluxo: '1) Pergunte o nome. 2) Qual procedimento procura e desde quando. 3) Prefere manhã ou tarde? 4) Ofereça 2 horários concretos e confirme.',
+        regras: 'Nunca dê diagnóstico, indicação de remédio ou promessa de resultado. Não passe desconto sem autorização. Não discuta outros pacientes.',
+        humano: 'Dor forte/urgência, gestante, pedido de orçamento detalhado de cirurgia.',
+        exemplos: 'P: quanto custa a limpeza?\nR: A limpeza sai a partir de [valor], e na avaliação a doutora confirma o plano certinho pra você. Quer que eu já veja um horário essa semana?',
+      },
+      'Automotivo': {
+        identidade: '[Nome], consultora da [Loja] — direta, simpática, fala de carro sem enrolação.',
+        dados_negocio: 'Endereço: [endereço]. Horário: [horários]. Aceitamos troca, financiamento em até [n]x pelos bancos [lista]. Estoque: [link do catálogo].',
+        objetivo: 'Qualificar o lead e agendar visita/test-drive. Sucesso = modelo de interesse + se tem carro na troca + forma de pagamento + visita marcada.',
+        fluxo: '1) Pergunte o nome. 2) Qual modelo procura (ou perfil: família, trabalho, economia). 3) Tem carro pra dar na troca? Qual, ano e km? 4) À vista ou financiado? 5) Convide pra visita com dia e hora.',
+        regras: 'Nunca feche preço final nem valor de troca pelo chat — isso é presencial. Não prometa aprovação de financiamento. Não segure veículo sem sinal.',
+        humano: 'Negociação de valor da troca, cliente de outra cidade pedindo entrega, reclamação de veículo vendido.',
+        exemplos: 'P: aceita meu Gol 2015 na troca?\nR: Aceitamos sim! O valor certinho a gente fecha na avaliação presencial, que é rapidinha. Qual modelo você quer colocar no lugar?',
+      },
+      'Advocacia': {
+        identidade: '[Nome], assistente do escritório [Nome do escritório] — formal na medida, acolhedora, zero juridiquês.',
+        dados_negocio: 'Endereço: [endereço]. Atendimento: [horários]. Áreas: [trabalhista, previdenciário...]. Consulta inicial: [valor ou "gratuita"].',
+        objetivo: 'Triagem do caso e agendamento de consulta. Sucesso = área do caso + resumo em 2 frases + urgência + consulta marcada.',
+        fluxo: '1) Pergunte o nome. 2) Qual a situação, em poucas palavras. 3) Quando aconteceu / tem prazo correndo? 4) Já tem documentos? 5) Ofereça horário de consulta.',
+        regras: 'Nunca dê parecer jurídico nem estimativa de valor de causa pelo chat. Não garanta resultado. Sigilo: não discuta casos de terceiros.',
+        humano: 'Prazo processual estourando, intimação recebida, cliente já em processo com o escritório.',
+        exemplos: 'P: fui demitido sem receber nada, tenho direito?\nR: Sinto muito pela situação. Pelo que você contou, vale muito uma análise do doutor — a consulta é [valor/gratuita]. Pode amanhã às [hora]?',
+      },
+      'E-commerce': {
+        identidade: '[Nome], do atendimento da [Loja] — ágil, resolutiva e bem-humorada.',
+        dados_negocio: 'Site: [link]. Frete: [política]. Troca/devolução: [prazo] dias. Pagamento: [formas]. Prazo de envio: [prazo].',
+        objetivo: 'Converter dúvida em pedido e resolver pós-venda sem atrito. Sucesso = pedido fechado ou problema resolvido em até [n] mensagens.',
+        fluxo: '1) Identifique: dúvida de produto, pedido em andamento ou troca? 2) Produto: confirme tamanho/cor/estoque e mande o link direto. 3) Pedido: peça o número e informe o status. 4) Troca: explique a política e já inicie.',
+        regras: 'Nunca prometa prazo de entrega menor que o oficial. Não dê cupom sem campanha ativa. Não peça dados de cartão pelo chat.',
+        humano: 'Pedido extraviado, estorno, reclamação pública (Reclame Aqui), compra acima de [valor].',
+        exemplos: 'P: meu pedido tá atrasado!\nR: Puxa, vou resolver isso agora! Me passa o número do pedido? Já verifico com a transportadora e te retorno aqui mesmo.',
+      },
+    };
+
+    const blocoExtras = `
       ${estrutura ? `<details><summary>Estrutura de Kommo sugerida pelo briefing (ainda NÃO aplicada — peça no chat)</summary><div class="briefing-conteudo">${escaparHtml(estrutura)}</div></details>` : ''}
       <div class="briefing-rodape" style="margin-top:14px">
         <button type="button" class="handoff-botao" id="botao-sugerir-melhoria" ${podeGerarSugestao ? '' : 'disabled'}
@@ -534,70 +582,183 @@ async function carregarBriefing() {
           </div>
         </div>` : ''}`;
 
-    document.getElementById('botao-salvar-prompt').addEventListener('click', async (ev) => {
-      const b = ev.target;
-      const aviso = document.getElementById('prompt-aviso');
-      b.disabled = true;
-      const resp = await fetch(`/clientes/${clienteAtualId}/prompt`, {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: document.getElementById('campo-prompt').value }),
-      });
-      const corpo = await resp.json();
-      aviso.textContent = resp.ok
-        ? `salvo (${corpo.caracteres} caracteres) — vale da próxima mensagem em diante`
-        : `erro: ${corpo.error}`;
-      b.disabled = false;
-      carregarLogs();
-    });
+    const botaoRestaurar = podeRestaurar
+      ? '<button type="button" class="handoff-botao" id="botao-restaurar-prompt">Restaurar versão anterior</button>' : '';
 
-    if (podeRestaurar) {
-      document.getElementById('botao-restaurar-prompt').addEventListener('click', async (ev) => {
+    // Formulário de seções: um textarea por seção. `rascunho` true = veio do
+    // "Organizar em seções" e AINDA não foi salvo — a pessoa revisa primeiro.
+    const formSecoes = (secoes, rascunho) => `
+      <label>Prompt do agente, em seções — o texto final é montado nesta ordem</label>
+      ${rascunho ? '<p class="hint" style="color:#e0a738">Proposta de organização do prompt atual — revise cada seção e clique em Salvar. Nada foi gravado ainda.</p>' : ''}
+      ${SECOES_PROMPT.map(([chave, titulo, dica]) => `
+        <label for="secao-${chave}" style="margin-top:10px">${titulo}
+          <span class="opcional" style="font-weight:normal"> — ${dica}</span></label>
+        <textarea id="secao-${chave}" rows="3"
+                  placeholder="${dica}">${escaparHtml((secoes || {})[chave] || '')}</textarea>`).join('')}
+      <div class="briefing-rodape">
+        <button type="button" class="handoff-botao" id="botao-salvar-secoes">Salvar seções</button>
+        ${botaoRestaurar}
+        <span id="prompt-aviso" class="opcional"></span>
+      </div>
+      ${cliente.prompt_sugerido && !rascunho ? `<details><summary>Ver o prompt montado (o que o agente lê)</summary><div class="briefing-conteudo">${escaparHtml(cliente.prompt_sugerido)}</div></details>` : ''}
+      ${blocoExtras}`;
+
+    const formTextoLivre = () => `
+      <label for="campo-prompt">Prompt do agente — é com ele que o agente fala com o paciente</label>
+      <textarea id="campo-prompt" rows="10" placeholder="Escreva aqui, ou cole um briefing no chat abaixo para gerar automaticamente.">${escaparHtml(cliente.prompt_sugerido || '')}</textarea>
+      <div class="briefing-rodape">
+        <button type="button" class="handoff-botao" id="botao-salvar-prompt">Salvar prompt</button>
+        ${cliente.prompt_sugerido ? '<button type="button" class="handoff-botao" id="botao-organizar-secoes">Organizar em seções</button>' : ''}
+        ${botaoRestaurar}
+        <span id="prompt-aviso" class="opcional"></span>
+      </div>
+      ${cliente.prompt_sugerido ? '' : `
+      <div class="briefing-rodape" style="margin-top:10px">
+        <span class="opcional">ou comece de um modelo pronto:</span>
+        <select id="nicho-template" style="max-width:200px">
+          ${Object.keys(TEMPLATES_NICHO).map(n => `<option value="${n}">${n}</option>`).join('')}
+        </select>
+        <button type="button" class="handoff-botao" id="botao-usar-template">Usar modelo</button>
+      </div>`}
+      ${blocoExtras}`;
+
+    const ligarSalvarSecoes = () => {
+      document.getElementById('botao-salvar-secoes').addEventListener('click', async (ev) => {
         const b = ev.target;
         const aviso = document.getElementById('prompt-aviso');
         b.disabled = true;
-        const resp = await fetch(`/clientes/${clienteAtualId}/restaurar-prompt`, { method: 'POST' });
+        const secoes = {};
+        for (const [chave] of SECOES_PROMPT) {
+          secoes[chave] = (document.getElementById(`secao-${chave}`) || {}).value || '';
+        }
+        const resp = await fetch(`/clientes/${clienteAtualId}/prompt-secoes`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ secoes }),
+        });
         const corpo = await resp.json();
-        if (resp.ok) {
-          carregarBriefing();  // recarrega com o prompt restaurado no textarea
-          carregarLogs();
+        b.disabled = false;
+        if (!resp.ok) { aviso.textContent = `erro: ${corpo.error}`; return; }
+        aviso.textContent = `salvo (${corpo.caracteres} caracteres)`
+          + (corpo.faltando && corpo.faltando.length
+             ? ` — faltando: ${corpo.faltando.join(', ')}` : ' — todas as seções preenchidas');
+        carregarLogs();
+      });
+    };
+
+    const ligarComuns = () => {
+      if (podeRestaurar) {
+        const botao = document.getElementById('botao-restaurar-prompt');
+        if (botao) botao.addEventListener('click', async (ev) => {
+          const b = ev.target;
+          const aviso = document.getElementById('prompt-aviso');
+          b.disabled = true;
+          const resp = await fetch(`/clientes/${clienteAtualId}/restaurar-prompt`, { method: 'POST' });
+          const corpo = await resp.json();
+          if (resp.ok) {
+            carregarBriefing();  // recarrega com o prompt restaurado
+            carregarLogs();
+            return;
+          }
+          aviso.textContent = `erro: ${corpo.error}`;
+          b.disabled = false;
+        });
+      }
+
+      document.getElementById('botao-sugerir-melhoria').addEventListener('click', async (ev) => {
+        const b = ev.target;
+        b.disabled = true;
+        b.textContent = 'Gerando...';
+        const resp = await fetch(`/clientes/${clienteAtualId}/qa/sugerir-melhoria`, { method: 'POST' });
+        const corpo = await resp.json();
+        if (!resp.ok) {
+          alert(corpo.error || 'falha ao gerar sugestão');
+          b.disabled = false;
+          b.textContent = 'Gerar sugestão de melhoria (QA)';
           return;
         }
-        aviso.textContent = `erro: ${corpo.error}`;
-        b.disabled = false;
-      });
-    }
-
-    document.getElementById('botao-sugerir-melhoria').addEventListener('click', async (ev) => {
-      const b = ev.target;
-      b.disabled = true;
-      b.textContent = 'Gerando...';
-      const resp = await fetch(`/clientes/${clienteAtualId}/qa/sugerir-melhoria`, { method: 'POST' });
-      const corpo = await resp.json();
-      if (!resp.ok) {
-        alert(corpo.error || 'falha ao gerar sugestão');
-        b.disabled = false;
-        b.textContent = 'Gerar sugestão de melhoria (QA)';
-        return;
-      }
-      await carregarBriefing();
-      await carregarLogs();
-    });
-
-    if (temSugestaoMelhoria) {
-      document.getElementById('botao-aplicar-melhoria').addEventListener('click', async (ev) => {
-        ev.target.disabled = true;
-        await fetch(`/clientes/${clienteAtualId}/prompt`, {
-          method: 'PUT', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ prompt: cliente.prompt_melhoria_sugerida }),
-        });
-        await fetch(`/clientes/${clienteAtualId}/qa/descartar-sugestao`, { method: 'POST' });
         await carregarBriefing();
         await carregarLogs();
       });
-      document.getElementById('botao-descartar-melhoria').addEventListener('click', async (ev) => {
-        ev.target.disabled = true;
-        await fetch(`/clientes/${clienteAtualId}/qa/descartar-sugestao`, { method: 'POST' });
-        await carregarBriefing();
+
+      if (temSugestaoMelhoria) {
+        document.getElementById('botao-aplicar-melhoria').addEventListener('click', async (ev) => {
+          ev.target.disabled = true;
+          // Sugestão estruturada aplica por seções — aplicar como texto livre
+          // rebaixaria um prompt organizado de volta pro textão.
+          if (cliente.prompt_melhoria_secoes && Object.keys(cliente.prompt_melhoria_secoes).length) {
+            await fetch(`/clientes/${clienteAtualId}/prompt-secoes`, {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ secoes: cliente.prompt_melhoria_secoes }),
+            });
+          } else {
+            await fetch(`/clientes/${clienteAtualId}/prompt`, {
+              method: 'PUT', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ prompt: cliente.prompt_melhoria_sugerida }),
+            });
+          }
+          await fetch(`/clientes/${clienteAtualId}/qa/descartar-sugestao`, { method: 'POST' });
+          await carregarBriefing();
+          await carregarLogs();
+        });
+        document.getElementById('botao-descartar-melhoria').addEventListener('click', async (ev) => {
+          ev.target.disabled = true;
+          await fetch(`/clientes/${clienteAtualId}/qa/descartar-sugestao`, { method: 'POST' });
+          await carregarBriefing();
+        });
+      }
+    };
+
+    const montarModoSecoes = (secoes, rascunho) => {
+      caixa.innerHTML = formSecoes(secoes, rascunho);
+      ligarSalvarSecoes();
+      ligarComuns();
+    };
+
+    if (temSecoes) {
+      montarModoSecoes(cliente.prompt_secoes, false);
+    } else {
+      caixa.innerHTML = formTextoLivre();
+      ligarComuns();
+
+      document.getElementById('botao-salvar-prompt').addEventListener('click', async (ev) => {
+        const b = ev.target;
+        const aviso = document.getElementById('prompt-aviso');
+        b.disabled = true;
+        const resp = await fetch(`/clientes/${clienteAtualId}/prompt`, {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt: document.getElementById('campo-prompt').value }),
+        });
+        const corpo = await resp.json();
+        aviso.textContent = resp.ok
+          ? `salvo (${corpo.caracteres} caracteres) — vale da próxima mensagem em diante`
+          : `erro: ${corpo.error}`;
+        b.disabled = false;
+        carregarLogs();
+      });
+
+      const botaoTemplate = document.getElementById('botao-usar-template');
+      if (botaoTemplate) botaoTemplate.addEventListener('click', () => {
+        const nicho = document.getElementById('nicho-template').value;
+        // Rascunho: abre o formulário preenchido pra trocar os [colchetes]
+        // pelos dados reais — nada é gravado até clicar em Salvar.
+        montarModoSecoes(TEMPLATES_NICHO[nicho], true);
+      });
+
+      const botaoOrganizar = document.getElementById('botao-organizar-secoes');
+      if (botaoOrganizar) botaoOrganizar.addEventListener('click', async (ev) => {
+        const b = ev.target;
+        const aviso = document.getElementById('prompt-aviso');
+        b.disabled = true;
+        b.textContent = 'Organizando...';
+        const resp = await fetch(`/clientes/${clienteAtualId}/prompt-secoes/fatiar`, { method: 'POST' });
+        const corpo = await resp.json();
+        if (!resp.ok) {
+          aviso.textContent = `erro: ${corpo.error}`;
+          b.disabled = false;
+          b.textContent = 'Organizar em seções';
+          return;
+        }
+        montarModoSecoes(corpo.secoes, true);
       });
     }
   }

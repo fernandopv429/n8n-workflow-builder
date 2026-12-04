@@ -152,21 +152,111 @@ def _formatar_problemas(problemas: list) -> str:
     return "\n".join(linhas)
 
 
-def sugerir_melhoria_prompt(prompt_atual: str, problemas: list) -> dict | None:
+INSTRUCAO_FATIAR = """Você organiza o prompt de um agente de WhatsApp em seções.
+
+Abaixo vem o prompt atual, em texto corrido. Distribua TODO o conteúdo dele
+nas seções a seguir, sem inventar nada novo e sem perder nenhuma informação —
+se algo não couber em nenhuma seção, ponha na mais próxima. Seção sem
+conteúdo no texto original fica como string vazia (""), nunca invente.
+
+As seções (use exatamente estas chaves):
+- "identidade": quem é a persona — nome, empresa, tom de voz.
+- "dados_negocio": endereço, horários, preços, links, formas de pagamento.
+- "objetivo": o que é sucesso na conversa (lead qualificado, agendamento...).
+- "fluxo": as perguntas de qualificação, em ordem.
+- "regras": o que nunca fazer/prometer; políticas; assuntos proibidos.
+- "humano": quando transferir pra atendente humano.
+- "exemplos": exemplos de pergunta→resposta no tom da casa.
+
+Devolva SÓ um JSON (sem comentário, sem markdown) com essas 7 chaves.
+
+PROMPT ATUAL:
+{prompt_atual}
+"""
+
+
+def fatiar_prompt_em_secoes(prompt_atual: str) -> dict | None:
+    """Fase 1 do prompt estruturado (04/12/2026): fatia o prompt em texto
+    livre nas 7 seções canônicas (ver db.SECOES_PROMPT). Devolve o dict de
+    seções ou None em falha — NUNCA grava nada: quem chama mostra o resultado
+    no formulário pra pessoa revisar e salvar, porque um fatiamento errado
+    gravado direto viraria o prompt de produção sem ninguém conferir."""
+    import db
+
+    texto = (prompt_atual or "").strip()
+    if not texto:
+        return None
+
+    client = OpenAI(api_key=carregar_env()["OPENAI_API_KEY"])
+    try:
+        r = client.chat.completions.create(
+            model=MODELO,
+            messages=[{"role": "user", "content":
+                       INSTRUCAO_FATIAR.format(prompt_atual=texto[:12000])}],
+            temperature=0.1,
+            response_format={"type": "json_object"},
+        )
+        secoes = json.loads(r.choices[0].message.content)
+    except Exception:  # noqa: BLE001 — chamada/parse ruim não pode quebrar o painel
+        return None
+
+    limpas = db.filtrar_secoes(secoes if isinstance(secoes, dict) else {})
+    return limpas or None
+
+
+INSTRUCAO_MELHORIA_SECOES = """Você ajuda a melhorar o prompt de um agente de
+WhatsApp a partir de problemas reais encontrados em avaliações de qualidade
+das conversas dele. O prompt deste agente é organizado em SEÇÕES.
+
+Abaixo vêm as SEÇÕES ATUAIS (JSON) e uma lista de PROBLEMAS RECORRENTES
+apontados em conversas reais. Proponha as seções revisadas, resolvendo esses
+problemas especificamente — preserve tudo que já funciona e mude só o
+necessário. Mantenha intactas as seções que os problemas não tocam. Não
+invente regra nova que os problemas não pedem.
+
+As chaves possíveis são: "identidade", "dados_negocio", "objetivo", "fluxo",
+"regras", "humano", "exemplos".
+
+Devolva SÓ um JSON (sem comentário, sem markdown) no formato exato:
+{{"secoes": {{...todas as seções, revisadas ou intactas...}}, "motivo": "string"}}
+
+"motivo" é 2 a 4 frases dizendo QUAIS seções mudaram e por quê, citando os
+problemas que cada mudança resolve.
+
+SEÇÕES ATUAIS:
+{secoes_atuais}
+
+PROBLEMAS RECORRENTES:
+{problemas}
+"""
+
+
+def sugerir_melhoria_prompt(prompt_atual: str, problemas: list,
+                            secoes_atuais: dict | None = None) -> dict | None:
     """Lê os problemas recorrentes encontrados pelo QA (ver
     `db.qa_problemas_pendentes`) e propõe um ajuste de prompt que os
-    endereça. Devolve {"prompt_sugerido", "motivo"} ou None se a chamada
+    endereça. Devolve {"prompt_sugerido", "motivo"} — e, quando o cliente usa
+    prompt em seções (`secoes_atuais`), também {"secoes"} com a revisão
+    estruturada (o prompt_sugerido vem montado delas). None se a chamada
     falhar ou vier fora do formato — quem chama só marca os problemas como
     usados (`db.marcar_qa_usada_em_sugestao`) depois de uma sugestão válida
     vir de volta, pra não perder o dado numa falha de rede/parse."""
+    import db
+
     if not problemas:
         return None
 
     client = OpenAI(api_key=carregar_env()["OPENAI_API_KEY"])
-    instrucao = INSTRUCAO_MELHORIA.format(
-        prompt_atual=(prompt_atual or "(nenhum prompt cadastrado ainda)").strip()[:6000],
-        problemas=_formatar_problemas(problemas),
-    )
+    if secoes_atuais:
+        instrucao = INSTRUCAO_MELHORIA_SECOES.format(
+            secoes_atuais=json.dumps(secoes_atuais, ensure_ascii=False)[:6000],
+            problemas=_formatar_problemas(problemas),
+        )
+    else:
+        instrucao = INSTRUCAO_MELHORIA.format(
+            prompt_atual=(prompt_atual or "(nenhum prompt cadastrado ainda)").strip()[:6000],
+            problemas=_formatar_problemas(problemas),
+        )
 
     try:
         r = client.chat.completions.create(
@@ -179,8 +269,17 @@ def sugerir_melhoria_prompt(prompt_atual: str, problemas: list) -> dict | None:
     except Exception:  # noqa: BLE001 — chamada/parse ruim não pode quebrar o painel
         return None
 
-    prompt_sugerido = str(sugestao.get("prompt_sugerido") or "").strip()
     motivo = str(sugestao.get("motivo") or "").strip()
+
+    if secoes_atuais:
+        secoes = db.filtrar_secoes(sugestao.get("secoes")
+                                   if isinstance(sugestao.get("secoes"), dict) else {})
+        if not secoes or not motivo:
+            return None
+        return {"prompt_sugerido": db.montar_prompt_das_secoes(secoes),
+                "motivo": motivo, "secoes": secoes}
+
+    prompt_sugerido = str(sugestao.get("prompt_sugerido") or "").strip()
     if not prompt_sugerido or not motivo:
         return None
 

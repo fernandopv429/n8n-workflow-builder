@@ -74,11 +74,39 @@ def _ferramentas_prompt() -> list:
             "type": "function",
             "function": {
                 "name": "atualizar_prompt_agente",
-                "description": "Substitui o prompt (system message) do agente principal deste cliente pelo texto novo.",
+                "description": (
+                    "Substitui o prompt do agente principal por TEXTO LIVRE, desfazendo a "
+                    "organização em seções se houver. Prefira salvar_prompt_em_secoes; use "
+                    "esta só quando a pessoa pedir explicitamente um texto corrido."
+                ),
                 "parameters": {
                     "type": "object",
                     "properties": {"novo_prompt": {"type": "string", "description": "Texto completo do novo prompt"}},
                     "required": ["novo_prompt"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "salvar_prompt_em_secoes",
+                "description": (
+                    "Grava o prompt do agente principal POR SEÇÕES (jeito preferido). O texto "
+                    "final é montado na ordem das seções. Campo não enviado mantém o que já "
+                    "estava gravado; campo enviado vazio ('') apaga aquela seção."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "identidade": {"type": "string", "description": "Quem é a persona: nome, empresa, tom de voz"},
+                        "dados_negocio": {"type": "string", "description": "Endereço, horários, preços, links, pagamento — só fatos"},
+                        "objetivo": {"type": "string", "description": "O que é sucesso na conversa (lead qualificado, agendamento...)"},
+                        "fluxo": {"type": "string", "description": "Perguntas de qualificação, em ordem, uma por vez"},
+                        "regras": {"type": "string", "description": "O que nunca fazer/prometer; políticas; assuntos proibidos"},
+                        "humano": {"type": "string", "description": "Quando transferir pra atendente humano (além dos gatilhos padrão)"},
+                        "exemplos": {"type": "string", "description": "2-3 pares pergunta→resposta ideais, no tom da casa"},
+                    },
+                    "required": [],
                 },
             },
         },
@@ -151,9 +179,11 @@ def _system_prompt(cliente: dict) -> str:
         f"'{cliente['cliente_nome']}' da A5 Ecossistema."
         + _bloco_sugestao(cliente)
         + "\nFerramentas disponíveis:\n"
-        "- ler/reescrever o prompt (system message) do agente principal — vale a "
-        "partir da próxima mensagem que o paciente mandar, sem precisar de mais "
-        "nenhum passo\n"
+        "- ler o prompt do agente principal e reescrevê-lo — PREFIRA "
+        "salvar_prompt_em_secoes (grava por seções e monta o texto final na "
+        "ordem certa); atualizar_prompt_agente (texto corrido) só se pedirem "
+        "explicitamente. Vale a partir da próxima mensagem do cliente final, "
+        "sem mais nenhum passo\n"
         "- ferramentas do Kommo: estruturar o CRM (criar/editar funil, etapas, "
         "campos personalizados) e analisar o que já existe (listar leads, "
         "contatos, funis)\n\n"
@@ -164,6 +194,18 @@ def _system_prompt(cliente: dict) -> str:
         "Nunca invente resultado de ferramenta — se uma chamada falhar, diga o "
         "erro que voltou, textualmente, em vez de dizer só que 'os parâmetros "
         "podem estar incorretos'.\n\n"
+
+        "PROMPT DO AGENTE — ENTREVISTE, NÃO INVENTE:\n"
+        "Quando pedirem pra criar ou melhorar o prompt do agente, não despeje um "
+        "textão genérico: entreviste. Se já existe prompt, leia primeiro "
+        "(ler_prompt_agente) e pergunte só o que falta. Colete, UMA pergunta "
+        "curta por vez: nome da persona e tom; dados do negócio (endereço, "
+        "horários, preços, links); o que é um lead qualificado/sucesso; as "
+        "perguntas de qualificação em ordem; o que nunca prometer; quando "
+        "chamar atendente humano; 1-2 exemplos de resposta ideal no tom da "
+        "casa. Com as respostas, grave com salvar_prompt_em_secoes "
+        "distribuindo o conteúdo nas seções certas, e termine resumindo o que "
+        "ficou em cada seção e o que ainda está vazio.\n\n"
 
         "COMO AGIR (aprendido com falhas reais):\n"
         "- Resolva os IDs você mesmo. Se o usuário citar um funil/etapa/lead "
@@ -460,6 +502,27 @@ def _executar_ferramenta(nome: str, args: dict, cliente_id: int) -> str:
                 f"Prompt alterado pelo chat de gerenciamento ({len(novo)} caracteres). "
                 "Vale a partir da próxima mensagem recebida.")
             return f"ok: prompt atualizado ({len(novo)} caracteres), vale da próxima mensagem"
+        if nome == "salvar_prompt_em_secoes":
+            # Campo ausente preserva a seção gravada; '' explícito apaga — é o
+            # que deixa o chat ajustar SÓ "dados_negocio" sem reescrever o resto.
+            atuais = (db.obter_cliente(cliente_id) or {}).get("prompt_secoes") or {}
+            chaves = [c for c, _, _ in db.SECOES_PROMPT]
+            mescladas = dict(atuais)
+            for chave in chaves:
+                if chave in args:
+                    mescladas[chave] = str(args.get(chave) or "")
+            limpas = db.filtrar_secoes(mescladas)
+            if not limpas:
+                return "erro: todas as seções ficariam vazias — mande conteúdo em pelo menos uma"
+            montado = db.salvar_prompt_secoes(cliente_id, limpas)
+            faltando = [t for c, t, _ in db.SECOES_PROMPT if c not in limpas]
+            db.registrar_log(
+                cliente_id, "sistema",
+                f"Prompt salvo em seções pelo chat de gerenciamento ({len(limpas)} de "
+                f"{len(chaves)} preenchidas). Vale a partir da próxima mensagem.")
+            return (f"ok: prompt salvo em seções ({len(montado)} caracteres). "
+                    + (f"Seções ainda vazias: {', '.join(faltando)} — pergunte sobre elas."
+                       if faltando else "Todas as 7 seções preenchidas."))
         if nome == "restaurar_prompt_anterior":
             if not db.restaurar_prompt_anterior(cliente_id):
                 return "erro: não há versão anterior pra restaurar"

@@ -78,6 +78,11 @@ ROTA_CLIENTE_TAG_IA = re.compile(r"^/clientes/(\d+)/tag-ia$")
 # Modelo da OpenAI do atendimento, por cliente (vazio = padrão do sistema).
 # Existe pro teste A/B: troca num cliente só, compara QA/consumo, depois decide.
 ROTA_CLIENTE_MODELO = re.compile(r"^/clientes/(\d+)/modelo-agente$")
+# Prompt estruturado em seções (Fase 1, 04/12/2026). O salvar grava as seções
+# E o texto montado em prompt_sugerido; o fatiar só PROPÕE seções a partir do
+# texto livre atual — nunca grava, a pessoa revisa no formulário e salva.
+ROTA_CLIENTE_PROMPT_SECOES = re.compile(r"^/clientes/(\d+)/prompt-secoes$")
+ROTA_CLIENTE_PROMPT_FATIAR = re.compile(r"^/clientes/(\d+)/prompt-secoes/fatiar$")
 # Funis da conta Kommo do cliente, pro select da tela — digitar id de funil na
 # mão é como digitar path de MCP: erra.
 ROTA_CLIENTE_FUNIS = re.compile(r"^/clientes/(\d+)/funis$")
@@ -782,6 +787,51 @@ class Handler(BaseHTTPRequestHandler):
             self._responder_json(200, {"modelo": salvo})
             return
 
+        m = ROTA_CLIENTE_PROMPT_FATIAR.match(self.path)
+        if m:
+            cliente_id = int(m.group(1))
+            cliente = db.obter_cliente(cliente_id)
+            if cliente is None:
+                self._responder_json(404, {"error": "cliente não encontrado"})
+                return
+            texto = (cliente.get("prompt_sugerido") or "").strip()
+            if not texto:
+                self._responder_json(400, {"error": "este cliente ainda não tem prompt pra organizar"})
+                return
+            secoes = qa_atendimento.fatiar_prompt_em_secoes(texto)
+            if not secoes:
+                self._responder_json(502, {"error": "falha ao organizar o prompt, tente de novo"})
+                return
+            # Só proposta: nada é gravado até a pessoa revisar e salvar.
+            self._responder_json(200, {"secoes": secoes})
+            return
+
+        m = ROTA_CLIENTE_PROMPT_SECOES.match(self.path)
+        if m:
+            cliente_id = int(m.group(1))
+            if db.obter_cliente(cliente_id) is None:
+                self._responder_json(404, {"error": "cliente não encontrado"})
+                return
+            secoes = self._ler_corpo().get("secoes")
+            if not isinstance(secoes, dict):
+                self._responder_json(400, {"error": "corpo precisa de 'secoes' (objeto)"})
+                return
+            limpas = db.filtrar_secoes(secoes)
+            if not limpas:
+                self._responder_json(400, {"error": "todas as seções vieram vazias — escreva pelo menos uma"})
+                return
+            montado = db.salvar_prompt_secoes(cliente_id, limpas)
+            faltando = [t for c, t, _ in db.SECOES_PROMPT if c not in limpas]
+            db.registrar_log(cliente_id, "sistema",
+                             f"Prompt salvo em seções ({len(limpas)} de "
+                             f"{len(db.SECOES_PROMPT)} preenchidas). Vale da "
+                             "próxima mensagem em diante.")
+            self._responder_json(200, {
+                "prompt": montado, "caracteres": len(montado),
+                "faltando": faltando,
+            })
+            return
+
         if ROTA_GERAL.match(self.path):
             if not evolution_client.disponivel():
                 self._responder_json(503, {"error": "EVOLUTION_URL/EVOLUTION_APIKEY não configuradas"})
@@ -1220,13 +1270,15 @@ class Handler(BaseHTTPRequestHandler):
                              f"({len(problemas)} de {qa_atendimento.LIMIAR_PROBLEMAS_PARA_SUGESTAO} necessárias)"})
                 return
             sugestao = qa_atendimento.sugerir_melhoria_prompt(
-                cliente.get("prompt_sugerido"), problemas)
+                cliente.get("prompt_sugerido"), problemas,
+                secoes_atuais=cliente.get("prompt_secoes") or None)
             if sugestao is None:
                 db.registrar_log(cliente_id, "erro", "QA: falha ao gerar sugestão de melhoria de prompt.")
                 self._responder_json(502, {"error": "falha ao gerar a sugestão, tente de novo"})
                 return
             db.salvar_sugestao_melhoria_prompt(
-                cliente_id, sugestao["prompt_sugerido"], sugestao["motivo"])
+                cliente_id, sugestao["prompt_sugerido"], sugestao["motivo"],
+                secoes=sugestao.get("secoes"))
             db.marcar_qa_usada_em_sugestao([p["id"] for p in problemas])
             db.registrar_log(cliente_id, "sistema",
                              f"QA: sugestão de melhoria de prompt gerada a partir de "

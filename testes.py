@@ -1349,10 +1349,10 @@ def teste_gerar_follow_up_nao_insere_mensagem_de_user_falsa():
     assert texto == "oi, tudo bem por aí?"
     mensagens = chamadas[0]["messages"]
     papeis = [m["role"] for m in mensagens]
-    # system (prompt) + user + assistant (histórico) + system (instrução) —
-    # NENHUM "user" novo além do que já estava no histórico.
-    assert papeis == ["system", "user", "assistant", "system"]
-    assert mensagens[-1]["role"] == "system"
+    # system (prompt) + user + assistant (histórico) + system (contexto do
+    # momento) + system (instrução) — NENHUM "user" novo além do histórico.
+    assert papeis == ["system", "user", "assistant", "system", "system"]
+    assert "Contexto de agora" in mensagens[-2]["content"]
     assert "reengajar" not in mensagens[0]["content"]  # a instrução não é o prompt do cliente
     assert w.INSTRUCAO_FOLLOW_UP == mensagens[-1]["content"]
 
@@ -1406,6 +1406,8 @@ def teste_responder_injeta_lead_id_quando_ja_resolvido():
 
 
 def teste_responder_sem_lead_kommo_nao_injeta_nada():
+    """Sem lead resolvido, nenhuma nota de lead — o system extra do final é
+    só o contexto do momento (dia/hora), que entra sempre."""
     import worker_agente as w
     chamadas, originais = _com_responder_dublado("ok")
     try:
@@ -1413,7 +1415,9 @@ def teste_responder_sem_lead_kommo_nao_injeta_nada():
     finally:
         _restaura_responder(originais)
     mensagens = chamadas[0]["messages"]
-    assert [m["role"] for m in mensagens] == ["system", "user"]
+    assert [m["role"] for m in mensagens] == ["system", "user", "system"]
+    assert "Contexto de agora" in mensagens[-1]["content"]
+    assert "lead" not in mensagens[-1]["content"]
 
 
 def _com_follow_up_dublado():
@@ -1916,6 +1920,64 @@ def teste_sugestao_melhoria_ignora_lista_vazia_sem_chamar_a_openai():
     chamada de API à toa."""
     import qa_atendimento as qa
     assert qa.sugerir_melhoria_prompt("prompt", []) is None
+
+
+def teste_prompt_montado_segue_a_ordem_das_secoes_e_pula_vazias():
+    """Fase 1 do prompt estruturado: o texto final sai SEMPRE na ordem
+    canônica (identidade primeiro, exemplos por último), e seção vazia não
+    vira título órfão no meio do prompt."""
+    import db
+
+    secoes = {"exemplos": "P: oi\nR: olá!", "identidade": "Lia, da Alba Car",
+              "fluxo": "   "}
+    texto = db.montar_prompt_das_secoes(secoes)
+    assert texto.startswith("### Identidade e tom\nLia, da Alba Car"), texto
+    assert texto.endswith("R: olá!"), texto
+    assert "Fluxo" not in texto and "Dados do negócio" not in texto
+
+
+def teste_filtrar_secoes_descarta_chave_desconhecida_e_apara():
+    """O dict vem de formulário/modelo: chave inventada não pode virar coluna
+    de verdade, e espaço em volta não pode contar como conteúdo."""
+    import db
+
+    limpas = db.filtrar_secoes({"identidade": "  X  ", "invasor": "oi",
+                                "fluxo": "   ", "humano": None})
+    assert limpas == {"identidade": "X"}
+
+
+def teste_sugestao_de_melhoria_em_secoes_preserva_a_estrutura():
+    """Cliente com prompt em seções recebe a sugestão do QA TAMBÉM em seções
+    (e o texto montado delas) — aplicar não rebaixa o prompt pra textão."""
+    qa, orig = _com_openai_dublado(
+        '{"secoes": {"identidade": "Bia, da Clínica X", "fluxo": "1) nome"},'
+        ' "motivo": "fluxo parou de repetir pergunta"}')
+    try:
+        r = qa.sugerir_melhoria_prompt(
+            "qualquer", [{"resumo": "repetiu pergunta", "problemas": []}],
+            secoes_atuais={"identidade": "Bia"})
+    finally:
+        qa.OpenAI = orig
+    assert r is not None
+    assert r["secoes"] == {"identidade": "Bia, da Clínica X", "fluxo": "1) nome"}
+    assert r["prompt_sugerido"].startswith("### Identidade e tom\nBia, da Clínica X")
+    assert "### Fluxo de qualificação" in r["prompt_sugerido"]
+
+
+def teste_contexto_do_momento_tem_dia_hora_e_nome():
+    """Fase 3: o agente sabe que horas são (adeus 'bom dia' às 22h) e como o
+    contato se chama, sem a pessoa precisar repetir."""
+    from datetime import datetime
+
+    import worker_agente as w
+
+    fixo = datetime(2026, 12, 4, 22, 15)  # uma sexta-feira à noite
+    frase = w._contexto_do_momento({"nome": "Geovania"}, agora=fixo)
+    assert "sexta-feira" in frase and "22:15" in frase and "04/12/2026" in frase
+    assert "'Geovania'" in frase
+
+    sem_nome = w._contexto_do_momento({}, agora=fixo)
+    assert "identifica" not in sem_nome
 
 
 def teste_tag_de_ia_sai_do_cadastro_do_cliente():
@@ -2704,6 +2766,10 @@ TESTES = [
     teste_sugestao_melhoria_aceita_resposta_valida,
     teste_sugestao_melhoria_rejeita_resposta_incompleta,
     teste_sugestao_melhoria_ignora_lista_vazia_sem_chamar_a_openai,
+    teste_prompt_montado_segue_a_ordem_das_secoes_e_pula_vazias,
+    teste_filtrar_secoes_descarta_chave_desconhecida_e_apara,
+    teste_sugestao_de_melhoria_em_secoes_preserva_a_estrutura,
+    teste_contexto_do_momento_tem_dia_hora_e_nome,
     teste_rodadas_esgotadas_fazem_handoff_de_verdade,
     teste_regras_de_kommo_so_entram_no_prompt_de_quem_tem_kommo,
     teste_prompt_fixo_nao_chama_ninguem_de_paciente,
