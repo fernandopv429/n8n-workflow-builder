@@ -325,11 +325,20 @@ def _fora_da_etapa(cliente: dict, status_id) -> bool:
     return bool(etapa and status_id and int(status_id) != etapa)
 
 
+# Padrão do ATENDIMENTO (04/12/2026, a pedido do Fernando): gpt-5.4-mini, o
+# mini mais novo da conta (geração 03/2026; o gpt-4o-mini é de 07/2024) —
+# testado em produção com o formato exato das chamadas do worker (tools +
+# temperature) antes da troca. Só o atendimento muda: chat do painel, QA,
+# resumo rolante e leitura de imagem seguem no agente_chat.MODELO, que é o
+# barato — e o campo modelo_agente por cliente continua valendo como exceção.
+MODELO_ATENDIMENTO = "gpt-5.4-mini"
+
+
 def modelo_de(cliente: dict) -> str:
     """Modelo da OpenAI do atendimento DESTE cliente; vazio cai no padrão do
-    sistema. É o que permite testar um modelo novo num cliente só (A/B) antes
-    de trocar geral — o padrão continua em agente_chat.MODELO."""
-    return ((cliente or {}).get("modelo_agente") or "").strip() or agente_chat.MODELO
+    sistema (MODELO_ATENDIMENTO). É o que permite testar um modelo diferente
+    num cliente só (A/B) antes de trocar geral."""
+    return ((cliente or {}).get("modelo_agente") or "").strip() or MODELO_ATENDIMENTO
 
 
 # 0.5 em vez da default 1.0 (04/12/2026): atendimento comercial precisa de

@@ -2504,14 +2504,13 @@ def teste_temperatura_e_descartada_quando_o_modelo_recusa():
 
 
 def teste_modelo_do_atendimento_cai_no_padrao_e_respeita_o_do_cliente():
-    """A/B de modelo (04/12/2026): vazio/ausente usa o padrão do sistema;
+    """A/B de modelo (04/12/2026): vazio/ausente usa o padrão do atendimento;
     preenchido vale só pro cliente — com espaços aparados, porque o valor vai
     direto no `model=` da OpenAI e ' gpt-5-mini' seria 404."""
-    import agente_chat
     import worker_agente as w
 
-    assert w.modelo_de({}) == agente_chat.MODELO
-    assert w.modelo_de({"modelo_agente": ""}) == agente_chat.MODELO
+    assert w.modelo_de({}) == w.MODELO_ATENDIMENTO
+    assert w.modelo_de({"modelo_agente": ""}) == w.MODELO_ATENDIMENTO
     assert w.modelo_de({"modelo_agente": " gpt-5-mini "}) == "gpt-5-mini"
 
 
