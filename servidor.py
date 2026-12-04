@@ -392,6 +392,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(conteudo)))
+        # Sem isto o navegador segura o index.html por heurística e cada
+        # deploy de tela vira suporte de "dá um Ctrl+F5" (04/12/2026). O HTML
+        # é um arquivo só e pequeno; revalidar a cada F5 custa nada.
+        self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         self.wfile.write(conteudo)
 

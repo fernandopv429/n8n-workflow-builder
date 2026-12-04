@@ -633,7 +633,7 @@ async function carregarBriefing() {
 
     const formSecoes = (rascunho) => `
       <label>Prompt do agente, em seções — o texto final é montado na ordem da lista</label>
-      ${rascunho ? '<p class="hint" style="color:#e0a738">Proposta de organização — revise cada seção e clique em Salvar. Nada foi gravado ainda.</p>' : ''}
+      ${rascunho ? '<p class="hint" style="color:#e0a738">Rascunho — nada foi gravado ainda: preencha ou revise as seções e clique em Salvar.</p>' : ''}
       <div class="pp-layout">
         <div class="pp-nav" id="pp-nav"></div>
         <div class="pp-painel">
@@ -649,6 +649,15 @@ async function carregarBriefing() {
         ${botaoRestaurar}
         <span id="prompt-aviso" class="opcional"></span>
       </div>
+      ${rascunho ? `
+      <div class="briefing-rodape" style="margin-top:10px">
+        <span class="opcional">começar de um modelo pronto:</span>
+        <select id="nicho-template" style="max-width:200px">
+          ${Object.keys(TEMPLATES_NICHO).map(n => `<option value="${n}">${n}</option>`).join('')}
+        </select>
+        <button type="button" class="handoff-botao" id="botao-usar-template">Usar modelo</button>
+        <button type="button" class="handoff-botao" id="botao-texto-livre">Prefiro texto livre</button>
+      </div>` : ''}
       ${blocoExtras}`;
 
     const formTextoLivre = () => `
@@ -807,11 +816,16 @@ async function carregarBriefing() {
       caixa.innerHTML = formSecoes(rascunho);
       ligarSecoes({ ...(secoes || {}) });
       ligarComuns();
+      const botaoTemplate = document.getElementById('botao-usar-template');
+      if (botaoTemplate) botaoTemplate.addEventListener('click', () => {
+        const nicho = document.getElementById('nicho-template').value;
+        montarModoSecoes({ ...TEMPLATES_NICHO[nicho] }, true);
+      });
+      const botaoLivre = document.getElementById('botao-texto-livre');
+      if (botaoLivre) botaoLivre.addEventListener('click', () => montarModoTextoLivre());
     };
 
-    if (temSecoes) {
-      montarModoSecoes(cliente.prompt_secoes, false);
-    } else {
+    const montarModoTextoLivre = () => {
       caixa.innerHTML = formTextoLivre();
       ligarComuns();
 
@@ -855,6 +869,18 @@ async function carregarBriefing() {
         }
         montarModoSecoes(corpo.secoes, true);
       });
+    };
+
+    if (temSecoes) {
+      montarModoSecoes(cliente.prompt_secoes, false);
+    } else if (!(cliente.prompt_sugerido || '').trim()) {
+      // Cliente sem prompt nenhum abre DIRETO na tela dividida (04/12/2026,
+      // pedido do Fernando) — o textão vazio só confundia. O texto livre
+      // continua a um clique ("Prefiro texto livre") pra quem quiser colar
+      // um prompt pronto.
+      montarModoSecoes({}, true);
+    } else {
+      montarModoTextoLivre();
     }
   }
 }
