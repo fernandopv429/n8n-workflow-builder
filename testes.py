@@ -2363,6 +2363,71 @@ def teste_enviar_arquivo_usa_a_instancia_da_conversa_atual():
         evolution_client.enviar_midia = originais["enviar"]
 
 
+def teste_regras_de_kommo_so_entram_no_prompt_de_quem_tem_kommo():
+    """04/12/2026: o bloco 'Ao mexer no Kommo' entrava no prompt de TODO
+    cliente — pra quem não tem Kommo era ruído (e token pago) em cada
+    mensagem. O resto do prompt (anti-injeção, chamar humano) fica."""
+    import worker_agente as w
+
+    cliente = {"id": 1, "cliente_nome": "AlbaCar", "prompt_sugerido": "Venda carros."}
+    sem = w._system_prompt(cliente, tem_kommo=False)
+    com = w._system_prompt(cliente, tem_kommo=True)
+    assert "Kommo" not in sem, "cliente sem Kommo não devia ler regra de Kommo"
+    assert "Ao mexer no Kommo" in com
+    for obrigatorio in ("chamar_humano", "Venda carros."):
+        assert obrigatorio in sem and obrigatorio in com
+
+
+def teste_prompt_fixo_nao_chama_ninguem_de_paciente():
+    """O vocabulário fixo falava 'paciente' pra todo nicho — AlbaCar vende
+    carro, e isso empurrava o modelo pro enquadramento de clínica. Os blocos
+    fixos agora dizem 'cliente'."""
+    import worker_agente as w
+
+    cliente = {"id": 1, "cliente_nome": "AlbaCar", "prompt_sugerido": ""}
+    textos = (w._system_prompt(cliente, tem_kommo=True), w.AVISO_INJECAO,
+              w.INSTRUCAO_FOLLOW_UP)
+    for t in textos:
+        assert "paciente" not in t.lower(), f"ainda fala 'paciente': {t[:80]}..."
+
+
+def teste_temperatura_e_descartada_quando_o_modelo_recusa():
+    """Modelos de raciocínio (gpt-5*, o*) devolvem 400 pro parâmetro
+    temperature. Com o modelo configurável por cliente, isso não pode derrubar
+    o atendimento: a chamada repete sem o parâmetro."""
+    import worker_agente as w
+
+    chamadas = []
+
+    class FalsaOpenAI:
+        class chat:
+            class completions:
+                @staticmethod
+                def create(**kw):
+                    chamadas.append(kw)
+                    if "temperature" in kw:
+                        raise RuntimeError(
+                            "Unsupported value: 'temperature' does not support 0.5")
+                    return "ok"
+
+    r = w._criar_conversa(FalsaOpenAI(), model="gpt-5-mini",
+                          messages=[], temperature=0.5)
+    assert r == "ok"
+    assert len(chamadas) == 2 and "temperature" not in chamadas[1]
+    # erro que NÃO é de temperature sobe normalmente
+    class ExplodeSempre:
+        class chat:
+            class completions:
+                @staticmethod
+                def create(**kw):
+                    raise RuntimeError("rate limit")
+    try:
+        w._criar_conversa(ExplodeSempre(), model="x", messages=[], temperature=0.5)
+        assert False, "devia ter subido o erro"
+    except RuntimeError as e:
+        assert "rate limit" in str(e)
+
+
 def teste_modelo_do_atendimento_cai_no_padrao_e_respeita_o_do_cliente():
     """A/B de modelo (04/12/2026): vazio/ausente usa o padrão do sistema;
     preenchido vale só pro cliente — com espaços aparados, porque o valor vai
@@ -2565,6 +2630,9 @@ TESTES = [
     teste_sugestao_melhoria_aceita_resposta_valida,
     teste_sugestao_melhoria_rejeita_resposta_incompleta,
     teste_sugestao_melhoria_ignora_lista_vazia_sem_chamar_a_openai,
+    teste_regras_de_kommo_so_entram_no_prompt_de_quem_tem_kommo,
+    teste_prompt_fixo_nao_chama_ninguem_de_paciente,
+    teste_temperatura_e_descartada_quando_o_modelo_recusa,
     teste_modelo_do_atendimento_cai_no_padrao_e_respeita_o_do_cliente,
     teste_resumo_nao_chama_a_openai_sem_acumulo_suficiente,
     teste_resumo_junta_as_antigas_e_marca_ate_onde_cobriu,
