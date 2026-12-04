@@ -127,21 +127,18 @@
                  background: var(--card); padding: 10px 12px; cursor: pointer;
                  color: var(--text); font: inherit; width: 100%; }
   .pp-nav-card:hover { border-color: var(--muted); }
-  .pp-nav-card.ativa { border-color: var(--accent);
-                       box-shadow: 0 0 0 1px var(--accent); }
-  .pp-nav-icone { font-size: 18px; width: 26px; text-align: center; flex: none; }
+  .pp-nav-card.ativa { border-color: var(--text); background: #1c1c21; }
   .pp-nav-textos { min-width: 0; flex: 1; }
   .pp-nav-textos strong { display: block; font-size: 13px; }
   .pp-nav-textos span { display: block; color: var(--muted); font-size: 11.5px;
                         line-height: 1.35; }
-  .pp-nav-check { flex: none; font-weight: bold; color: var(--accent);
+  .pp-nav-check { flex: none; font-weight: bold; color: var(--muted);
                   visibility: hidden; }
   .pp-nav-card.preenchida .pp-nav-check { visibility: visible; }
-  .pp-painel { border: 1px solid var(--accent); border-radius: 12px;
+  .pp-painel { border: 1px solid var(--border); border-radius: 12px;
                background: var(--card); padding: 14px 16px; min-height: 420px; }
   .pp-painel-topo { display: flex; justify-content: space-between;
                     align-items: center; gap: 10px; margin-bottom: 12px; }
-  .pp-painel-topo strong { color: var(--accent); }
   .pp-titulo-secao { font-weight: bold; margin-bottom: 2px; }
   .pp-dica { color: var(--muted); font-size: 12.5px; margin-bottom: 10px; }
   .pp-painel textarea { width: 100%; background: var(--bg); min-height: 300px; margin: 0; }
@@ -625,11 +622,9 @@ async function carregarBriefing() {
     // edita a seção clicada ou mostra o prompt completo com títulos coloridos.
     // `rascunho` true = veio do "Organizar em seções"/modelo e AINDA não foi
     // salvo — a pessoa revisa primeiro.
-    // Sem cor por seção, de propósito (04/12/2026): o mock de referência era
-    // só pela ESTRUTURA — a paleta segue o padrão do painel (roxo no ativo,
-    // no check e na borda; o resto neutro).
-    const ICONES_SECAO = { identidade: '👤', dados_negocio: '💼', objetivo: '🎯',
-                           fluxo: '📋', regras: '🛡️', humano: '👥', exemplos: '💬' };
+    // Sem cor por seção nem ícone, de propósito (04/12/2026): o mock era
+    // referência de ESTRUTURA — a paleta e o visual seguem o resto do painel
+    // (neutro; número + título bastam).
 
     const formSecoes = (rascunho) => `
       <label>Prompt do agente, em seções — o texto final é montado na ordem da lista</label>
@@ -638,8 +633,8 @@ async function carregarBriefing() {
         <div class="pp-nav" id="pp-nav"></div>
         <div class="pp-painel">
           <div class="pp-painel-topo">
-            <strong>✦ Prompt do agente</strong>
-            <button type="button" class="handoff-botao" id="pp-alternar">👁 Visualizar prompt completo</button>
+            <strong>Prompt do agente</strong>
+            <button type="button" class="handoff-botao" id="pp-alternar">Visualizar prompt completo</button>
           </div>
           <div id="pp-conteudo"></div>
         </div>
@@ -692,7 +687,6 @@ async function carregarBriefing() {
       const renderNav = () => {
         nav.innerHTML = SECOES_PROMPT.map(([chave, titulo, dica], i) => `
           <button type="button" class="pp-nav-card${chave === ativa && !preview ? ' ativa' : ''}${(estado[chave] || '').trim() ? ' preenchida' : ''}" data-secao="${chave}">
-            <span class="pp-nav-icone">${ICONES_SECAO[chave]}</span>
             <span class="pp-nav-textos"><strong>${i + 1}. ${titulo}</strong>
               <span>${dica}</span></span>
             <span class="pp-nav-check">✓</span>
@@ -706,7 +700,7 @@ async function carregarBriefing() {
 
       const renderConteudo = () => {
         if (preview) {
-          alternar.textContent = '✎ Voltar a editar';
+          alternar.textContent = 'Voltar a editar';
           conteudo.innerHTML = SECOES_PROMPT.map(([chave, titulo], i) => `
             <div class="pp-preview-secao">
               <h4>${i + 1}. ${titulo}</h4>
@@ -714,7 +708,7 @@ async function carregarBriefing() {
             </div>`).join('');
           return;
         }
-        alternar.textContent = '👁 Visualizar prompt completo';
+        alternar.textContent = 'Visualizar prompt completo';
         const [chave, titulo, dica] = SECOES_PROMPT.find(([c]) => c === ativa);
         const i = SECOES_PROMPT.findIndex(([c]) => c === ativa);
         conteudo.innerHTML = `
