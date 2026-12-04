@@ -942,7 +942,11 @@ def _ferramentas_do_agente(cliente: dict) -> tuple:
     # pra ganhar isso (30/10/2026). Sem Kommo cadastrado, a ferramenta nem
     # aparece: `_executar` chamaria com domínio/token vazios e o Kommo
     # recusaria, então é melhor o modelo nunca ver a opção.
-    if db.obter_credenciais_kommo(cliente["id"]):
+    # `kommo_cartao_no_atendimento` (04/12/2026) desliga SÓ aqui no agente —
+    # o chat do painel não passa por esta função e segue com tudo. `is not
+    # False` porque dict sem a chave (teste, cache antigo) mantém o padrão.
+    if (cliente.get("kommo_cartao_no_atendimento") is not False
+            and db.obter_credenciais_kommo(cliente["id"])):
         extras.extend(FERRAMENTAS_KOMMO_CARTAO)
     arquivo = _ferramenta_enviar_arquivo(cliente)
     if arquivo:

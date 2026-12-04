@@ -126,6 +126,12 @@ def garantir_schema():
         # em memória do worker (ver google_agenda.py).
         conn.execute("ALTER TABLE clientes ADD COLUMN IF NOT EXISTS "
                      "google_agenda_refresh TEXT")
+        # Cartão do Lead no atendimento (04/12/2026): com credencial do Kommo,
+        # as 7 ferramentas entram no agente por padrão (comportamento de
+        # sempre) — este é o interruptor pra desligar SÓ no agente. No chat do
+        # painel elas ficam sempre ativas: lá quem opera é gente da A5.
+        conn.execute("ALTER TABLE clientes ADD COLUMN IF NOT EXISTS "
+                     "kommo_cartao_no_atendimento BOOLEAN NOT NULL DEFAULT TRUE")
         # Estados anti-CSRF do consentimento: o state da URL de autorização
         # mapeia de volta pro cliente quando o Google redireciona o navegador
         # do dono da agenda pro /oauth/google (rota pública, sem Basic Auth —
@@ -1167,7 +1173,8 @@ def criar_cliente_rascunho(cliente_nome: str) -> int:
 # `GET /clientes/<id>`. O token do Kommo e a chave da OpenAI ficam cifrados no
 # banco e só são lidos pelas funções próprias (obter_credenciais_kommo,
 # obter_chave_openai_cliente), nunca pela leitura genérica.
-COLUNAS_SECRETAS = ("kommo_token_cifrado", "openai_api_key_cifrada", "kommo_webhook_token")
+COLUNAS_SECRETAS = ("kommo_token_cifrado", "openai_api_key_cifrada",
+                    "kommo_webhook_token", "google_agenda_refresh")
 
 
 def _linha_para_cliente(cursor, r) -> dict:
@@ -1817,6 +1824,14 @@ def remover_google_refresh(cliente_id: int):
     with _conectar() as conn:
         conn.execute("UPDATE clientes SET google_agenda_refresh = NULL WHERE id = %s",
                      (cliente_id,))
+
+
+def definir_kommo_cartao_atendimento(cliente_id: int, ligado: bool):
+    """Liga/desliga as ferramentas do Cartão do Lead SÓ no agente do
+    atendimento — no chat do painel elas ficam sempre ativas."""
+    with _conectar() as conn:
+        conn.execute("UPDATE clientes SET kommo_cartao_no_atendimento = %s WHERE id = %s",
+                     (bool(ligado), cliente_id))
 
 
 def definir_modelo_agente(cliente_id: int, modelo: str) -> str:

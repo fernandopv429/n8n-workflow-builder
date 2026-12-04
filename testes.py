@@ -1980,6 +1980,36 @@ def teste_contexto_do_momento_tem_dia_hora_e_nome():
     assert "identifica" not in sem_nome
 
 
+def teste_interruptor_do_cartao_do_lead_so_vale_pro_atendimento():
+    """kommo_cartao_no_atendimento=False tira as 7 ferramentas do Kommo do
+    AGENTE (chamar_humano e o resto ficam); sem a chave no dict, o padrão
+    continua ligado — cliente antigo não muda de comportamento."""
+    import db
+    import worker_agente as w
+
+    originais = (db.listar_mcps_do_cliente, db.obter_credenciais_kommo,
+                 db.listar_midias_do_cliente)
+    db.listar_mcps_do_cliente = lambda cid, **kw: []
+    db.obter_credenciais_kommo = lambda cid: {"kommo_domain": "x.kommo.com",
+                                              "access_token": "t"}
+    db.listar_midias_do_cliente = lambda cid: []
+    try:
+        fs, _, _ = w._ferramentas_do_agente({"id": 1})
+        nomes = {f["function"]["name"] for f in fs}
+        assert nomes & w.NOMES_KOMMO_CARTAO, "padrão (sem a chave) é LIGADO"
+
+        fs, _, _ = w._ferramentas_do_agente({"id": 1, "kommo_cartao_no_atendimento": False})
+        nomes = {f["function"]["name"] for f in fs}
+        assert not (nomes & w.NOMES_KOMMO_CARTAO), "desligado não pode ter Kommo"
+        assert "chamar_humano" in nomes, "o resto das ferramentas continua"
+
+        fs, _, _ = w._ferramentas_do_agente({"id": 1, "kommo_cartao_no_atendimento": True})
+        assert {f["function"]["name"] for f in fs} & w.NOMES_KOMMO_CARTAO
+    finally:
+        (db.listar_mcps_do_cliente, db.obter_credenciais_kommo,
+         db.listar_midias_do_cliente) = originais
+
+
 def teste_url_de_consentimento_do_google_pede_refresh_token():
     """Sem access_type=offline + prompt=consent o Google só manda refresh_token
     na PRIMEIRA autorização da conta — a segunda clínica que conectasse ficaria
@@ -2871,6 +2901,7 @@ TESTES = [
     teste_filtrar_secoes_descarta_chave_desconhecida_e_apara,
     teste_sugestao_de_melhoria_em_secoes_preserva_a_estrutura,
     teste_contexto_do_momento_tem_dia_hora_e_nome,
+    teste_interruptor_do_cartao_do_lead_so_vale_pro_atendimento,
     teste_url_de_consentimento_do_google_pede_refresh_token,
     teste_troca_de_codigo_sem_refresh_token_e_erro_legivel,
     teste_agenda_conectada_entra_como_mcp_com_token_renovado,

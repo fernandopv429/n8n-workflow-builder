@@ -30,6 +30,7 @@ projeto Petição).
 """
 import argparse
 import base64
+import hashlib
 import hmac
 import json
 import os
@@ -63,6 +64,14 @@ from config import carregar_env  # noqa: E402
 ENV = carregar_env()
 USUARIO_ESPERADO = ENV.get("PAINEL_USUARIO", "admin").strip()
 SENHA_ESPERADA = ENV.get("PAINEL_SENHA", "").strip()
+# Hash em vez de senha em claro no ambiente (04/12/2026, a pedido do Fernando):
+# com PAINEL_SENHA_SHA256 definida, o ambiente guarda só o hash — quem vê as
+# variáveis do Coolify não vê a senha. Gerar com:
+#   python3 -c "import hashlib;print(hashlib.sha256(input().encode()).hexdigest())"
+# Nota: isto vale pra senha (só comparamos). Token de Kommo/Google/OpenAI não
+# tem como ser hash — precisamos ENVIAR o valor pra API deles — então esses
+# são cifrados no cofre (Fernet), que é a proteção certa pra segredo de uso.
+SENHA_HASH_ESPERADA = ENV.get("PAINEL_SENHA_SHA256", "").strip().lower()
 
 # O schema é criado na subida, mas um banco fora do ar não pode derrubar o
 # container em loop — /saude reporta o problema e o Coolify mostra como não
@@ -84,6 +93,8 @@ ROTA_CLIENTE_MODELO = re.compile(r"^/clientes/(\d+)/modelo-agente$")
 # texto livre atual — nunca grava, a pessoa revisa no formulário e salva.
 ROTA_CLIENTE_PROMPT_SECOES = re.compile(r"^/clientes/(\d+)/prompt-secoes$")
 ROTA_CLIENTE_PROMPT_FATIAR = re.compile(r"^/clientes/(\d+)/prompt-secoes/fatiar$")
+# Interruptor das ferramentas do Cartão do Lead no agente (chat sempre ativo).
+ROTA_CLIENTE_KOMMO_CARTAO = re.compile(r"^/clientes/(\d+)/kommo-cartao$")
 # Conector Google Agenda (OAuth 3 pernas — ver google_agenda.py).
 ROTA_CLIENTE_GOOGLE_AGENDA = re.compile(r"^/clientes/(\d+)/google-agenda$")
 ROTA_CLIENTE_GOOGLE_CONECTAR = re.compile(r"^/clientes/(\d+)/google-agenda/conectar$")
@@ -358,7 +369,7 @@ class Handler(BaseHTTPRequestHandler):
     # --- autenticação -------------------------------------------------
 
     def _credencial_confere(self) -> bool:
-        if not SENHA_ESPERADA:
+        if not (SENHA_ESPERADA or SENHA_HASH_ESPERADA):
             return False  # falha fechada: sem senha configurada, ninguém entra
         cabecalho = self.headers.get("Authorization", "")
         if not cabecalho.startswith("Basic "):
@@ -367,19 +378,23 @@ class Handler(BaseHTTPRequestHandler):
             usuario, _, senha = base64.b64decode(cabecalho[6:]).decode("utf-8").partition(":")
         except Exception:  # noqa: BLE001 — header malformado é só credencial inválida
             return False
-        # compare_digest nos dois: evita vazar o tamanho/prefixo por tempo de resposta
-        return (
-            hmac.compare_digest(usuario, USUARIO_ESPERADO)
-            and hmac.compare_digest(senha, SENHA_ESPERADA)
-        )
+        if not hmac.compare_digest(usuario, USUARIO_ESPERADO):
+            return False
+        # Hash tem prioridade: definiu PAINEL_SENHA_SHA256, é ela que vale —
+        # a comparação continua compare_digest pra não vazar nada por tempo.
+        if SENHA_HASH_ESPERADA:
+            digerida = hashlib.sha256(senha.encode("utf-8")).hexdigest()
+            return hmac.compare_digest(digerida, SENHA_HASH_ESPERADA)
+        return hmac.compare_digest(senha, SENHA_ESPERADA)
 
     def _autenticado(self) -> bool:
         """Chamada no início de todo handler. Devolve False já tendo respondido
         401 — quem chamou só precisa dar `return`."""
         if self._credencial_confere():
             return True
-        if not SENHA_ESPERADA:
-            sys.stderr.write("[servidor] PAINEL_SENHA não configurada — recusando tudo\n")
+        if not (SENHA_ESPERADA or SENHA_HASH_ESPERADA):
+            sys.stderr.write("[servidor] PAINEL_SENHA/PAINEL_SENHA_SHA256 não "
+                             "configuradas — recusando tudo\n")
         corpo = b'{"error":"nao autorizado"}'
         self.send_response(401)
         self.send_header("WWW-Authenticate", 'Basic realm="Agentes de IA"')
@@ -858,6 +873,22 @@ class Handler(BaseHTTPRequestHandler):
                              "da próxima mensagem; o chat do painel e o QA "
                              "continuam no padrão.")
             self._responder_json(200, {"modelo": salvo})
+            return
+
+        m = ROTA_CLIENTE_KOMMO_CARTAO.match(self.path)
+        if m:
+            cliente_id = int(m.group(1))
+            if db.obter_cliente(cliente_id) is None:
+                self._responder_json(404, {"error": "cliente não encontrado"})
+                return
+            ligado = bool(self._ler_corpo().get("no_atendimento"))
+            db.definir_kommo_cartao_atendimento(cliente_id, ligado)
+            db.registrar_log(cliente_id, "sistema",
+                             "Ferramentas do Kommo (Cartão do Lead) "
+                             + ("LIGADAS" if ligado else "DESLIGADAS")
+                             + " no atendimento. No chat do painel seguem ativas. "
+                               "Vale a partir da próxima mensagem.")
+            self._responder_json(200, {"no_atendimento": ligado})
             return
 
         m = ROTA_CLIENTE_GOOGLE_CONECTAR.match(self.path)
