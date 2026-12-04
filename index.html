@@ -1725,39 +1725,49 @@ async function carregarFerramentas() {
     </div>
 
     <h3 style="margin-top:28px; display:flex; align-items:center; gap:8px">
-      <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#9747FF" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"></circle><ellipse cx="12" cy="12" rx="4" ry="9.5"></ellipse><path d="M2.8 9h18.4M2.8 15h18.4"></path></svg>
-      Conectores HTTP</h3>
+      Conectores HTTP
+      <button type="button" id="btn-chttp-abrir" class="handoff-botao" title="adicionar conector"
+              style="padding:4px 8px; display:flex; align-items:center; margin-left:4px">
+        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#9747FF" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"></circle><ellipse cx="12" cy="12" rx="4" ry="9.5"></ellipse><path d="M2.8 9h18.4M2.8 15h18.4"></path></svg>
+      </button></h3>
     <table class="tabela-consumo">
       <thead><tr><th>conector</th><th>no atendimento</th><th>ativo</th><th></th></tr></thead>
       <tbody>${linhasConectoresHttp || '<tr><td colspan="4">nenhum conector HTTP cadastrado.</td></tr>'}</tbody>
     </table>
 
-    <h4 style="margin-top:18px">Adicionar conector HTTP</h4>
-    <div class="linha" style="gap:8px; flex-wrap:wrap">
-      <input type="text" id="chttp-nome" placeholder="nome (ex: consultar_estoque)" style="max-width:190px">
-      <input type="text" id="chttp-descricao" placeholder="descrição (o que o agente vê)" style="max-width:260px">
-      <select id="chttp-metodo" style="max-width:100px">
-        <option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option>
-      </select>
-      <input type="text" id="chttp-url" placeholder="https://api.exemplo.com/recurso/{codigo}" style="max-width:320px">
-    </div>
-    <div class="linha" style="gap:8px; flex-wrap:wrap; margin-top:6px">
-      <input type="password" id="chttp-token" placeholder="token/API key (se tiver)" style="max-width:170px">
-      <input type="text" id="chttp-token-header" placeholder="cabeçalho do token" value="Authorization" style="max-width:150px">
-      <input type="text" id="chttp-token-formato" placeholder="formato" value="Bearer {token}" style="max-width:150px">
-      <label class="opcional"><input type="checkbox" id="chttp-atend"> no atendimento</label>
-    </div>
-    <div class="linha" style="gap:8px; flex-wrap:wrap; margin-top:6px">
-      <textarea id="chttp-cabecalhos" placeholder='cabeçalhos fixos, JSON (ex: {"Content-Type":"application/json"})'
-                style="flex:1; min-width:260px; min-height:50px"></textarea>
-      <textarea id="chttp-parametros"
-                placeholder='parâmetros que o agente preenche, JSON (ex: [{"nome":"codigo","descricao":"código da peça","tipo":"string","obrigatorio":true}])'
-                style="flex:1; min-width:260px; min-height:50px"></textarea>
-    </div>
-    <div class="linha" style="margin-top:6px">
-      <button type="button" class="handoff-botao" id="btn-add-conector-http">Adicionar conector</button>
+    <div id="chttp-form" style="display:none; margin-top:14px">
+      <div class="linha" style="gap:8px; flex-wrap:wrap">
+        <input type="text" id="chttp-nome" placeholder="nome (ex: consultar_estoque)" style="max-width:190px">
+        <input type="text" id="chttp-descricao" placeholder="descrição (o que o agente vê)" style="max-width:260px">
+        <select id="chttp-metodo" style="max-width:100px">
+          <option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option>
+        </select>
+        <input type="text" id="chttp-url" placeholder="https://api.exemplo.com/recurso/{codigo}" style="max-width:320px">
+      </div>
+      <div class="linha" style="gap:8px; flex-wrap:wrap; margin-top:6px">
+        <input type="password" id="chttp-token" placeholder="token/API key (se tiver)" style="max-width:170px">
+        <input type="text" id="chttp-token-header" placeholder="cabeçalho do token" value="Authorization" style="max-width:150px">
+        <input type="text" id="chttp-token-formato" placeholder="formato" value="Bearer {token}" style="max-width:150px">
+        <label class="opcional"><input type="checkbox" id="chttp-atend"> no atendimento</label>
+      </div>
+      <div class="linha" style="gap:8px; flex-wrap:wrap; margin-top:6px">
+        <textarea id="chttp-cabecalhos" placeholder='cabeçalhos fixos, JSON (ex: {"Content-Type":"application/json"})'
+                  style="flex:1; min-width:260px; min-height:50px"></textarea>
+        <textarea id="chttp-parametros"
+                  placeholder='parâmetros que o agente preenche, JSON (ex: [{"nome":"codigo","descricao":"código da peça","tipo":"string","obrigatorio":true}])'
+                  style="flex:1; min-width:260px; min-height:50px"></textarea>
+      </div>
+      <div class="linha" style="margin-top:6px">
+        <button type="button" class="handoff-botao" id="btn-add-conector-http">Adicionar conector</button>
+      </div>
     </div>
     <div id="conectores-http-aviso" class="opcional"></div>`;
+
+  // O globo é o botão de adicionar: formulário fica escondido até o clique.
+  document.getElementById('btn-chttp-abrir').addEventListener('click', () => {
+    const form = document.getElementById('chttp-form');
+    form.style.display = form.style.display === 'none' ? 'block' : 'none';
+  });
 
   document.getElementById('btn-kommo-salvar').addEventListener('click', async (ev) => {
     const b = ev.target, aviso = document.getElementById('kommo-aviso');
