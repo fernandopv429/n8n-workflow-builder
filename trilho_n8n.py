@@ -77,6 +77,16 @@ const remoteJid = chave.remoteJid || '';
 // fromMe, senão eco de grupo (ou mensagem humana numa transmissão) passaria.
 if (!remoteJid || remoteJid.endsWith('@g.us') || remoteJid.startsWith('status@')) return [];
 
+// Reação (👍/❤️ em cima de mensagem), edição/apagamento (protocolMessage) e
+// voto de enquete não são mensagem nova (04/12/2026): sem este filtro a reação
+// caía em 'nao_suportado' e o agente respondia ao vazio ("não consigo abrir").
+// Checado ANTES do fromMe de propósito — reação de um atendente, com fromMe,
+// passaria por "humano respondeu" e calaria a IA sem ninguém ter falado nada.
+const interacao = (dados.message || {});
+if (interacao.reactionMessage || interacao.protocolMessage || interacao.pollUpdateMessage) {
+  return [{ json: { ignorado: true, motivo: 'reacao_edicao_ou_enquete' } }];
+}
+
 // fromMe: nesta instância Evolution/Baileys, mensagem mandada pela NOSSA
 // própria API não volta como um novo fromMe=true no webhook — só mensagem
 // mandada por uma pessoa de verdade, direto no WhatsApp (app/Web), volta

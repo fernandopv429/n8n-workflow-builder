@@ -1338,6 +1338,15 @@ def processar(payload: dict) -> dict:
     texto = (payload.get("texto") or "").strip()
     tipo = str(payload.get("tipo") or "texto")
 
+    # Reação/edição/enquete não é mensagem (04/12/2026): o trilho novo já
+    # descarta na origem, mas payload de trilho antigo ainda chega como
+    # 'nao_suportado' com esses motivos — e responder a um ❤️ com "não consigo
+    # abrir seu arquivo" é falar com o vazio. Dupla checagem barata.
+    if tipo == "nao_suportado" and str(payload.get("motivo") or "") in (
+            "reactionMessage", "protocolMessage", "pollUpdateMessage",
+            "messageContextInfo", "reacao_edicao_ou_enquete"):
+        return None
+
     if mensagem_id and not db.registrar_mensagem_processada(mensagem_id, cliente_id):
         return None  # reentrega do WhatsApp ou da fila — já respondemos esta
 

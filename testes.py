@@ -563,6 +563,11 @@ def teste_normalizador_classifica_cada_tipo_de_midia():
          {"tipo": "video", "texto": "olha isso"}),
         ("documento", {"documentMessage": {}}, {"tipo": "nao_suportado"}),
         ("figurinha", {"stickerMessage": {}}, {"ignorado": True}),
+        # 04/12/2026: reação (❤️ em cima de mensagem) caía em nao_suportado e o
+        # agente respondia ao vazio; edição/apagamento e enquete, idem.
+        ("reacao de emoji", {"reactionMessage": {"text": "❤️"}}, {"ignorado": True}),
+        ("edicao/apagamento", {"protocolMessage": {}}, {"ignorado": True}),
+        ("voto de enquete", {"pollUpdateMessage": {}}, {"ignorado": True}),
     ]
 
     codigo = trilho_n8n.CODIGO_NORMALIZA
@@ -617,6 +622,53 @@ def teste_grupo_e_status_continuam_descartados_mesmo_com_fromme():
         r = subprocess.run(["node", caminho], capture_output=True, text=True, timeout=30)
         assert r.returncode == 0, f"{nome}: {r.stderr[:200]}"
         assert _json.loads(r.stdout) == [], f"{nome}: deveria ser descartado"
+
+
+def teste_reacao_com_fromme_nao_vira_humano_respondeu():
+    """Atendente reagindo com 👍 numa mensagem vem com fromMe=true — sem o
+    filtro de reação ANTES do ramo fromMe, isso viraria 'humano_respondeu' e
+    calaria a IA sem ninguém ter escrito nada."""
+    import json as _json
+    import subprocess
+    import tempfile
+    import trilho_n8n
+
+    entrada = {"body": {"instance": "i", "data": {
+        "key": {"id": "R1", "remoteJid": "5511999@s.whatsapp.net", "fromMe": True},
+        "message": {"reactionMessage": {"text": "👍"}},
+    }}}
+    js = (f"const entrada = {_json.dumps(entrada)};\n"
+          "const $input = { first: () => ({ json: entrada }) };\n"
+          f"const saida = (() => {{{trilho_n8n.CODIGO_NORMALIZA}}})();\n"
+          "console.log(JSON.stringify(saida));\n")
+    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
+        f.write(js)
+        caminho = f.name
+    r = subprocess.run(["node", caminho], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr[:200]
+    saida = _json.loads(r.stdout)
+    assert saida and saida[0]["json"].get("ignorado") is True, saida
+
+
+def teste_worker_ignora_reacao_vinda_de_trilho_antigo():
+    """Enquanto o trilho antigo não for reaplicado, a reação ainda chega ao
+    worker como nao_suportado/reactionMessage — ele descarta sem responder e
+    sem nem marcar a mensagem como processada."""
+    import db
+    import worker_agente as w
+
+    originais = (db.obter_cliente, db.registrar_mensagem_processada)
+    db.obter_cliente = lambda cid: {"id": cid, "cliente_nome": "X",
+                                    "evolution_instancia": ""}
+    db.registrar_mensagem_processada = lambda *a: (_ for _ in ()).throw(
+        AssertionError("reação não devia nem chegar na idempotência"))
+    try:
+        r = w.processar({"cliente_id": 1, "id_whatsapp": "5511999",
+                         "tipo": "nao_suportado", "motivo": "reactionMessage",
+                         "mensagem_id": "R9"})
+        assert r is None
+    finally:
+        db.obter_cliente, db.registrar_mensagem_processada = originais
 
 
 def teste_fromme_de_conversa_individual_vira_humano_respondeu():
@@ -2435,6 +2487,8 @@ TESTES = [
     teste_normalizador_classifica_cada_tipo_de_midia,
     teste_grupo_e_status_continuam_descartados_mesmo_com_fromme,
     teste_fromme_de_conversa_individual_vira_humano_respondeu,
+    teste_reacao_com_fromme_nao_vira_humano_respondeu,
+    teste_worker_ignora_reacao_vinda_de_trilho_antigo,
     teste_imagem_vira_texto_preservando_a_legenda,
     teste_tipo_que_nao_lemos_tem_resposta_pronta,
     teste_converte_param_json_do_kommo_pra_string,
