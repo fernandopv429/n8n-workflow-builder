@@ -121,6 +121,22 @@ def garantir_schema():
         # cliente só antes de trocar geral (04/12/2026, a pedido do Fernando).
         conn.execute("ALTER TABLE clientes ADD COLUMN IF NOT EXISTS "
                      "modelo_agente TEXT NOT NULL DEFAULT ''")
+        # Conector Google Agenda (04/12/2026): refresh_token do OAuth, cifrado
+        # no cofre. O access token NUNCA é gravado — é efêmero, vive no cache
+        # em memória do worker (ver google_agenda.py).
+        conn.execute("ALTER TABLE clientes ADD COLUMN IF NOT EXISTS "
+                     "google_agenda_refresh TEXT")
+        # Estados anti-CSRF do consentimento: o state da URL de autorização
+        # mapeia de volta pro cliente quando o Google redireciona o navegador
+        # do dono da agenda pro /oauth/google (rota pública, sem Basic Auth —
+        # é o state que prova que o fluxo nasceu no nosso painel).
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS google_oauth_estados (
+                state TEXT PRIMARY KEY,
+                cliente_id INTEGER NOT NULL REFERENCES clientes(id) ON DELETE CASCADE,
+                criado_em TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+        """)
         # Prompt estruturado em seções (04/12/2026, Fase 1 do redesenho de
         # prompt): NULL = prompt em texto livre (como sempre foi); preenchido,
         # o texto de prompt_sugerido passa a ser MONTADO a partir das seções
@@ -1750,6 +1766,57 @@ def definir_etapa_ia(cliente_id: int, etapa_id: int):
     with _conectar() as conn:
         conn.execute("UPDATE clientes SET kommo_etapa_ia_id = %s WHERE id = %s",
                      (int(etapa_id or 0), cliente_id))
+
+
+def criar_estado_google(cliente_id: int) -> str:
+    """Gera o state anti-CSRF do consentimento e o amarra ao cliente.
+    Estados velhos (>30 min) são varridos aqui mesmo — fluxo de OAuth que
+    não terminou em meia hora não vai terminar."""
+    import secrets
+    state = secrets.token_urlsafe(32)
+    with _conectar() as conn:
+        conn.execute("DELETE FROM google_oauth_estados "
+                     "WHERE criado_em < now() - interval '30 minutes'")
+        conn.execute(
+            "INSERT INTO google_oauth_estados (state, cliente_id) VALUES (%s, %s)",
+            (state, cliente_id))
+    return state
+
+
+def resolver_estado_google(state: str) -> int | None:
+    """Troca o state pelo cliente_id (uma vez só — a linha é apagada).
+    None = state desconhecido, reutilizado ou vencido."""
+    with _conectar() as conn:
+        linha = conn.execute(
+            "DELETE FROM google_oauth_estados WHERE state = %s "
+            "AND criado_em > now() - interval '30 minutes' RETURNING cliente_id",
+            (state,),
+        ).fetchone()
+    return int(linha[0]) if linha else None
+
+
+def salvar_google_refresh(cliente_id: int, refresh_token: str):
+    import cofre
+    with _conectar() as conn:
+        conn.execute("UPDATE clientes SET google_agenda_refresh = %s WHERE id = %s",
+                     (cofre.cifrar(refresh_token), cliente_id))
+
+
+def obter_google_refresh(cliente_id: int) -> str:
+    import cofre
+    with _conectar() as conn:
+        linha = conn.execute(
+            "SELECT google_agenda_refresh FROM clientes WHERE id = %s",
+            (cliente_id,)).fetchone()
+    if not linha or not linha[0]:
+        return ""
+    return cofre.decifrar(linha[0])
+
+
+def remover_google_refresh(cliente_id: int):
+    with _conectar() as conn:
+        conn.execute("UPDATE clientes SET google_agenda_refresh = NULL WHERE id = %s",
+                     (cliente_id,))
 
 
 def definir_modelo_agente(cliente_id: int, modelo: str) -> str:

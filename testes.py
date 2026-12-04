@@ -1980,6 +1980,107 @@ def teste_contexto_do_momento_tem_dia_hora_e_nome():
     assert "identifica" not in sem_nome
 
 
+def teste_url_de_consentimento_do_google_pede_refresh_token():
+    """Sem access_type=offline + prompt=consent o Google só manda refresh_token
+    na PRIMEIRA autorização da conta — a segunda clínica que conectasse ficaria
+    com um access de 1h e nada pra renovar."""
+    import urllib.parse
+
+    import google_agenda as g
+
+    original = g.carregar_env
+    g.carregar_env = lambda: {"GOOGLE_OAUTH_CLIENT_ID": "abc.apps.example",
+                              "GOOGLE_OAUTH_CLIENT_SECRET": "x"}
+    try:
+        url = g.url_consentimento("estado123")
+        assert url.startswith(g.URL_AUTORIZACAO)
+        assert "access_type=offline" in url and "prompt=consent" in url
+        assert "state=estado123" in url and "abc.apps.example" in url
+        for escopo in g.ESCOPOS:
+            assert urllib.parse.quote(escopo, safe="") in url.replace("%2F", "%2F"), escopo
+    finally:
+        g.carregar_env = original
+
+
+def teste_troca_de_codigo_sem_refresh_token_e_erro_legivel():
+    """Conta que já autorizou antes pode voltar sem refresh_token — melhor
+    erro explicando o conserto (revogar em myaccount) do que gravar vazio e
+    quebrar na primeira renovação."""
+    import google_agenda as g
+
+    originais = (g._post_token, g.carregar_env)
+    g.carregar_env = lambda: {"GOOGLE_OAUTH_CLIENT_ID": "a", "GOOGLE_OAUTH_CLIENT_SECRET": "b"}
+    g._post_token = lambda p: {"access_token": "soacesso", "expires_in": 3599}
+    try:
+        try:
+            g.trocar_codigo("code123")
+            assert False, "devia ter levantado GoogleAgendaErro"
+        except g.GoogleAgendaErro as e:
+            assert "refresh_token" in str(e)
+    finally:
+        g._post_token, g.carregar_env = originais
+
+
+def teste_agenda_conectada_entra_como_mcp_com_token_renovado():
+    """Cliente com refresh_token ganha as ferramentas do MCP do Google com um
+    access token fresco; sem refresh, nada muda nos MCPs normais."""
+    import db
+    import google_agenda as g
+    import mcp_cliente
+    import worker_agente as w
+
+    vistos = []
+    originais = (db.listar_mcps_do_cliente, db.obter_google_refresh,
+                 mcp_cliente.listar_ferramentas, g.configurado,
+                 g.access_token_do_cliente)
+    db.listar_mcps_do_cliente = lambda cid, **kw: []
+    mcp_cliente.listar_ferramentas = lambda path, token, apelido: (
+        vistos.append((path, token, apelido)) or
+        [{"name": f"{apelido}_criar_evento", "description": "", "input_schema": {}}])
+    g.configurado = lambda: True
+    g.access_token_do_cliente = lambda cid: "token-fresco"
+    try:
+        db.obter_google_refresh = lambda cid: "tem"
+        ferramentas, mapa = w._ferramentas_dos_mcps({"id": 7})
+        assert vistos == [(g.MCP_URL, "token-fresco", g.APELIDO)], vistos
+        assert "agenda_criar_evento" in mapa
+        assert ferramentas[0]["function"]["name"] == "agenda_criar_evento"
+
+        vistos.clear()
+        db.obter_google_refresh = lambda cid: ""
+        ferramentas, mapa = w._ferramentas_dos_mcps({"id": 7})
+        assert vistos == [] and ferramentas == []
+    finally:
+        (db.listar_mcps_do_cliente, db.obter_google_refresh,
+         mcp_cliente.listar_ferramentas, g.configurado,
+         g.access_token_do_cliente) = originais
+
+
+def teste_google_fora_do_ar_nao_cala_o_atendimento():
+    """Renovação falhou (Google fora, refresh revogado): vira log de erro e o
+    agente segue com as outras ferramentas — nunca atendimento mudo."""
+    import db
+    import google_agenda as g
+    import worker_agente as w
+
+    logs = []
+    originais = (db.listar_mcps_do_cliente, db.obter_google_refresh,
+                 db.registrar_log, g.configurado, g.access_token_do_cliente)
+    db.listar_mcps_do_cliente = lambda cid, **kw: []
+    db.obter_google_refresh = lambda cid: "tem"
+    db.registrar_log = lambda cid, tipo, msg: logs.append(msg)
+    g.configurado = lambda: True
+    g.access_token_do_cliente = lambda cid: (_ for _ in ()).throw(
+        g.GoogleAgendaErro("renovação falhou"))
+    try:
+        ferramentas, mapa = w._ferramentas_dos_mcps({"id": 7})
+        assert ferramentas == [] and mapa == {}
+        assert logs and "Google Agenda" in logs[0]
+    finally:
+        (db.listar_mcps_do_cliente, db.obter_google_refresh,
+         db.registrar_log, g.configurado, g.access_token_do_cliente) = originais
+
+
 def teste_tag_de_ia_sai_do_cadastro_do_cliente():
     """O comportamento é geral, o NOME é por cliente.
 
@@ -2770,6 +2871,10 @@ TESTES = [
     teste_filtrar_secoes_descarta_chave_desconhecida_e_apara,
     teste_sugestao_de_melhoria_em_secoes_preserva_a_estrutura,
     teste_contexto_do_momento_tem_dia_hora_e_nome,
+    teste_url_de_consentimento_do_google_pede_refresh_token,
+    teste_troca_de_codigo_sem_refresh_token_e_erro_legivel,
+    teste_agenda_conectada_entra_como_mcp_com_token_renovado,
+    teste_google_fora_do_ar_nao_cala_o_atendimento,
     teste_rodadas_esgotadas_fazem_handoff_de_verdade,
     teste_regras_de_kommo_so_entram_no_prompt_de_quem_tem_kommo,
     teste_prompt_fixo_nao_chama_ninguem_de_paciente,

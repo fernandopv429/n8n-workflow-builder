@@ -54,6 +54,7 @@ import mcp_kommo_client  # noqa: E402
 import monitor_fila  # noqa: E402
 import openai_admin  # noqa: E402
 import pocketbase_client  # noqa: E402
+import google_agenda  # noqa: E402
 import qa_atendimento  # noqa: E402
 import cofre  # noqa: E402
 import evolution_client  # noqa: E402
@@ -83,6 +84,10 @@ ROTA_CLIENTE_MODELO = re.compile(r"^/clientes/(\d+)/modelo-agente$")
 # texto livre atual — nunca grava, a pessoa revisa no formulário e salva.
 ROTA_CLIENTE_PROMPT_SECOES = re.compile(r"^/clientes/(\d+)/prompt-secoes$")
 ROTA_CLIENTE_PROMPT_FATIAR = re.compile(r"^/clientes/(\d+)/prompt-secoes/fatiar$")
+# Conector Google Agenda (OAuth 3 pernas — ver google_agenda.py).
+ROTA_CLIENTE_GOOGLE_AGENDA = re.compile(r"^/clientes/(\d+)/google-agenda$")
+ROTA_CLIENTE_GOOGLE_CONECTAR = re.compile(r"^/clientes/(\d+)/google-agenda/conectar$")
+ROTA_CLIENTE_GOOGLE_DESCONECTAR = re.compile(r"^/clientes/(\d+)/google-agenda/desconectar$")
 # Funis da conta Kommo do cliente, pro select da tela — digitar id de funil na
 # mão é como digitar path de MCP: erra.
 ROTA_CLIENTE_FUNIS = re.compile(r"^/clientes/(\d+)/funis$")
@@ -384,6 +389,49 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(corpo)
         return False
 
+    def _pagina_simples(self, status: int, titulo: str, texto: str):
+        """Paginazinha pro navegador do dono da agenda no fim do OAuth —
+        quem chega ali não está logado no painel, só precisa saber se deu."""
+        html = (f"<!doctype html><meta charset='utf-8'>"
+                f"<body style='font:16px/1.6 sans-serif;background:#0a0a0c;"
+                f"color:#e4e4e7;display:grid;place-items:center;height:100vh'>"
+                f"<div style='max-width:420px;text-align:center'>"
+                f"<h2>{titulo}</h2><p>{texto}</p></div>").encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(html)))
+        self.end_headers()
+        self.wfile.write(html)
+
+    def _callback_google(self, state: str, code: str, erro: str):
+        if erro:
+            self._pagina_simples(400, "Autorização cancelada",
+                                 "A agenda NÃO foi conectada. Pode fechar esta "
+                                 "janela e tentar de novo pelo painel.")
+            return
+        cliente_id = db.resolver_estado_google(state) if state else None
+        if not cliente_id or not code:
+            self._pagina_simples(400, "Link vencido",
+                                 "Este link de autorização expirou ou já foi "
+                                 "usado. Gere outro pelo painel.")
+            return
+        try:
+            refresh = google_agenda.trocar_codigo(code)
+        except google_agenda.GoogleAgendaErro as e:
+            db.registrar_log(cliente_id, "erro", f"Google Agenda: {e}")
+            self._pagina_simples(502, "Não deu certo",
+                                 "O Google recusou a troca do código. Tente de "
+                                 "novo pelo painel; o erro ficou no log.")
+            return
+        db.salvar_google_refresh(cliente_id, refresh)
+        google_agenda.esquecer_cliente(cliente_id)
+        db.registrar_log(cliente_id, "sistema",
+                         "Google Agenda conectada — o agente ganhou as "
+                         "ferramentas de agenda na próxima mensagem.")
+        self._pagina_simples(200, "Agenda conectada ✅",
+                             "Pronto! O assistente já pode consultar horários "
+                             "e marcar eventos. Pode fechar esta janela.")
+
     def _servir_arquivo(self, caminho: pathlib.Path, content_type: str):
         if not caminho.exists():
             self._responder_json(404, {"error": "não encontrado"})
@@ -417,11 +465,32 @@ class Handler(BaseHTTPRequestHandler):
             })
             return
 
+        # Callback do OAuth do Google, ANTES da auth: quem chega aqui é o
+        # navegador do DONO DA AGENDA (cliente da A5), redirecionado pelo
+        # Google — ele não tem a senha do painel. O `state` de uso único é o
+        # que amarra o retorno a um pedido feito de dentro do painel.
+        if self.path.startswith("/oauth/google"):
+            params = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            self._callback_google(
+                (params.get("state") or [""])[0],
+                (params.get("code") or [""])[0],
+                (params.get("error") or [""])[0])
+            return
+
         if not self._autenticado():
             return
 
         if self.path == "/" or self.path == "/index.html":
             self._servir_arquivo(RAIZ / "index.html", "text/html; charset=utf-8")
+            return
+
+        m = ROTA_CLIENTE_GOOGLE_AGENDA.match(self.path)
+        if m:
+            cliente_id = int(m.group(1))
+            self._responder_json(200, {
+                "configurado": google_agenda.configurado(),
+                "conectado": bool(db.obter_google_refresh(cliente_id)),
+            })
             return
         if self.path == "/clientes":
             self._responder_json(200, {"clientes": [_com_imagem(c) for c in db.listar_clientes()]})
@@ -789,6 +858,31 @@ class Handler(BaseHTTPRequestHandler):
                              "da próxima mensagem; o chat do painel e o QA "
                              "continuam no padrão.")
             self._responder_json(200, {"modelo": salvo})
+            return
+
+        m = ROTA_CLIENTE_GOOGLE_CONECTAR.match(self.path)
+        if m:
+            cliente_id = int(m.group(1))
+            if db.obter_cliente(cliente_id) is None:
+                self._responder_json(404, {"error": "cliente não encontrado"})
+                return
+            if not google_agenda.configurado():
+                self._responder_json(400, {"error":
+                    "GOOGLE_OAUTH_CLIENT_ID/SECRET não configurados no ambiente do engine"})
+                return
+            url = google_agenda.url_consentimento(db.criar_estado_google(cliente_id))
+            self._responder_json(200, {"url": url})
+            return
+
+        m = ROTA_CLIENTE_GOOGLE_DESCONECTAR.match(self.path)
+        if m:
+            cliente_id = int(m.group(1))
+            db.remover_google_refresh(cliente_id)
+            google_agenda.esquecer_cliente(cliente_id)
+            db.registrar_log(cliente_id, "sistema",
+                             "Google Agenda desconectada — as ferramentas de "
+                             "agenda saem do agente na próxima mensagem.")
+            self._responder_json(200, {"ok": True})
             return
 
         m = ROTA_CLIENTE_PROMPT_FATIAR.match(self.path)

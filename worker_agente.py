@@ -39,6 +39,7 @@ import agente_geral  # noqa: E402  (reaproveita as travas já testadas)
 import config  # noqa: E402
 import conector_http  # noqa: E402
 import db  # noqa: E402
+import google_agenda  # noqa: E402
 import kommo_cartao  # noqa: E402
 import mcp_cliente  # noqa: E402
 import mcp_kommo_client  # noqa: E402
@@ -844,8 +845,25 @@ def _ferramentas_dos_mcps(cliente: dict) -> tuple:
     lista e o log registra. Paciente sem resposta é pior que agente com menos
     recursos.
     """
+    conexoes = db.listar_mcps_do_cliente(cliente["id"], so_atendimento=True)
+
+    # Google Agenda (04/12/2026): o servidor MCP é do próprio Google — a única
+    # diferença pros MCPs da aba Ferramentas é o token, que expira (~1h) e é
+    # renovado aqui pelo refresh_token do cliente. Sem agenda conectada, nada
+    # entra; Google fora do ar vira log, nunca atendimento mudo.
+    if google_agenda.configurado() and db.obter_google_refresh(cliente["id"]):
+        try:
+            conexoes = conexoes + [{
+                "path": google_agenda.MCP_URL,
+                "token": google_agenda.access_token_do_cliente(cliente["id"]),
+                "apelido": google_agenda.APELIDO,
+            }]
+        except Exception as e:  # noqa: BLE001 — agenda é recurso, não requisito
+            db.registrar_log(cliente["id"], "erro",
+                             f"[worker] Google Agenda indisponível: {str(e)[:200]}")
+
     ferramentas, mapa = [], {}
-    for m in db.listar_mcps_do_cliente(cliente["id"], so_atendimento=True):
+    for m in conexoes:
         try:
             fs = mcp_cliente.listar_ferramentas(m["path"], m["token"], m["apelido"])
         except mcp_cliente.McpIndisponivel as e:
