@@ -75,6 +75,9 @@ ROTA_CLIENTE_ID = re.compile(r"^/clientes/(\d+)$")
 # Nome da tag de IA ativa, por cliente. O comportamento é geral; o nome é
 # convenção de cada CRM (ver worker_agente.tag_ia_de).
 ROTA_CLIENTE_TAG_IA = re.compile(r"^/clientes/(\d+)/tag-ia$")
+# Modelo da OpenAI do atendimento, por cliente (vazio = padrão do sistema).
+# Existe pro teste A/B: troca num cliente só, compara QA/consumo, depois decide.
+ROTA_CLIENTE_MODELO = re.compile(r"^/clientes/(\d+)/modelo-agente$")
 # Funis da conta Kommo do cliente, pro select da tela — digitar id de funil na
 # mão é como digitar path de MCP: erra.
 ROTA_CLIENTE_FUNIS = re.compile(r"^/clientes/(\d+)/funis$")
@@ -755,6 +758,28 @@ class Handler(BaseHTTPRequestHandler):
                 "funil_id": int(cli.get("kommo_funil_id") or 0),
                 "etapa_id": int(cli.get("kommo_etapa_ia_id") or 0),
             })
+            return
+
+        m = ROTA_CLIENTE_MODELO.match(self.path)
+        if m:
+            cliente_id = int(m.group(1))
+            if db.obter_cliente(cliente_id) is None:
+                self._responder_json(404, {"error": "cliente não encontrado"})
+                return
+            modelo = str(self._ler_corpo().get("modelo", "")).strip()
+            # Formato de id de modelo da OpenAI, nada além: isto vai direto no
+            # `model=` de toda chamada do atendimento — um typo aqui derruba a
+            # conversa com erro 404 da API, então melhor recusar na porta.
+            if modelo and not re.fullmatch(r"[A-Za-z0-9._:-]{1,64}", modelo):
+                self._responder_json(400, {"error": "nome de modelo inválido"})
+                return
+            salvo = db.definir_modelo_agente(cliente_id, modelo)
+            db.registrar_log(cliente_id, "sistema",
+                             f"Modelo do atendimento agora é "
+                             f"'{salvo or '(padrão do sistema)'}'. Vale a partir "
+                             "da próxima mensagem; o chat do painel e o QA "
+                             "continuam no padrão.")
+            self._responder_json(200, {"modelo": salvo})
             return
 
         if ROTA_GERAL.match(self.path):

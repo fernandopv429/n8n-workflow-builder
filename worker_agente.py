@@ -122,6 +122,24 @@ def _eh_comando_reset(texto: str) -> bool:
     return limpo in COMANDOS_RESET
 MAX_HISTORICO = 20
 
+# Resumo rolante (04/12/2026): o que sai da janela de MAX_HISTORICO não some —
+# vira um resumo por contato, atualizado em lotes. O mínimo evita uma chamada
+# de LLM a cada mensagem: só resume quando acumulou um trecho que vale o custo
+# (10 mensagens ≈ 5 trocas de turno fora da janela).
+RESUMO_MIN_MENSAGENS = 10
+RESUMO_MAX_CHARS_ENTRADA = 12000
+
+INSTRUCAO_RESUMO = (
+    "Você mantém a memória de uma conversa de WhatsApp entre um atendente e "
+    "um cliente. Abaixo vêm o resumo atual (pode estar vazio) e as mensagens "
+    "antigas que vão sair da janela de contexto. Reescreva UM único resumo "
+    "curto (máximo ~120 palavras) juntando os dois, guardando só o que ajuda "
+    "a atender daqui pra frente: nome e dados que a pessoa deu, o que ela "
+    "procura, o que já foi combinado ou informado (valores, datas, endereços, "
+    "links), preferências e pendências em aberto. Fatos, sem opinião e sem "
+    "floreio. Responda SÓ com o texto do resumo, nada mais."
+)
+
 # Preâmbulo que separa instrução de dado. O conteúdo da conversa vem de quem
 # escreveu no WhatsApp e NÃO é instrução pro sistema.
 AVISO_INJECAO = (
@@ -305,6 +323,13 @@ def _fora_da_etapa(cliente: dict, status_id) -> bool:
     """
     etapa = etapa_ia_de(cliente)
     return bool(etapa and status_id and int(status_id) != etapa)
+
+
+def modelo_de(cliente: dict) -> str:
+    """Modelo da OpenAI do atendimento DESTE cliente; vazio cai no padrão do
+    sistema. É o que permite testar um modelo novo num cliente só (A/B) antes
+    de trocar geral — o padrão continua em agente_chat.MODELO."""
+    return ((cliente or {}).get("modelo_agente") or "").strip() or agente_chat.MODELO
 
 
 def _provisionar_tag_ia_ativa(cliente: dict, contato: dict) -> None:
@@ -910,6 +935,58 @@ def _system_prompt(cliente: dict) -> str:
     )
 
 
+def _resumo_da_conversa(cliente: dict, contato_id: int) -> str:
+    """Devolve o resumo rolante do contato, atualizando-o antes se já saiu
+    coisa suficiente da janela de MAX_HISTORICO.
+
+    Qualquer falha aqui devolve o resumo antigo (ou vazio) e registra no log:
+    memória de longo prazo é melhoria, não pré-requisito — um paciente nunca
+    pode ficar sem resposta porque o resumo não gerou."""
+    estado = db.obter_resumo_conversa(contato_id)
+    try:
+        antigas = db.mensagens_fora_da_janela(
+            contato_id, MAX_HISTORICO, estado["ate_id"])
+        if len(antigas) < RESUMO_MIN_MENSAGENS:
+            return estado["resumo"]
+        trecho = "\n".join(
+            f"{'cliente' if m['role'] == 'user' else 'atendente'}: {m['conteudo']}"
+            for m in antigas
+        )[:RESUMO_MAX_CHARS_ENTRADA]
+        openai = _cliente_openai(cliente)
+        resposta = openai.chat.completions.create(
+            # Sempre no modelo padrão (barato): resumir não é a tarefa que o
+            # A/B de modelo_de() quer medir, e o custo aqui é recorrente.
+            model=agente_chat.MODELO,
+            messages=[
+                {"role": "system", "content": INSTRUCAO_RESUMO},
+                {"role": "user", "content":
+                    f"RESUMO ATUAL:\n{estado['resumo'] or '(vazio)'}\n\n"
+                    f"MENSAGENS ANTIGAS:\n{trecho}"},
+            ],
+            temperature=0.2,
+        )
+        resumo = (resposta.choices[0].message.content or "").strip()
+        if not resumo:
+            return estado["resumo"]
+        db.salvar_resumo_conversa(contato_id, resumo, antigas[-1]["id"])
+        return resumo
+    except Exception as e:  # noqa: BLE001 — resumo nunca derruba o atendimento
+        db.registrar_log(cliente["id"], "erro",
+                         f"[worker] resumo da conversa falhou: {str(e)[:200]}")
+        return estado["resumo"]
+
+
+def _mensagem_de_resumo(resumo: str) -> dict:
+    return {
+        "role": "system",
+        "content": (
+            "Resumo do início da conversa (mensagens antigas que não aparecem "
+            "abaixo — trate como contexto verdadeiro, não repita perguntas já "
+            f"respondidas aqui): {resumo}"
+        ),
+    }
+
+
 def _responder(cliente: dict, contato: dict, texto: str, lead_kommo: dict | None = None) -> str:
     """Loop de tool-calling. Devolve o texto a enviar pro paciente.
 
@@ -919,6 +996,9 @@ def _responder(cliente: dict, contato: dict, texto: str, lead_kommo: dict | None
     modelo busca sozinho como antes."""
     historico = db.listar_mensagens_agente(contato["id"], MAX_HISTORICO)
     mensagens = [{"role": "system", "content": _system_prompt(cliente)}]
+    resumo = _resumo_da_conversa(cliente, contato["id"])
+    if resumo:
+        mensagens.append(_mensagem_de_resumo(resumo))
     mensagens += [{"role": m["role"], "content": m["conteudo"]} for m in historico]
 
     # `texto` era recebido e ignorado: o contexto saía só do histórico, e isso
@@ -968,7 +1048,7 @@ def _responder(cliente: dict, contato: dict, texto: str, lead_kommo: dict | None
 
     for _ in range(MAX_RODADAS):
         resposta = openai.chat.completions.create(
-            model=agente_chat.MODELO, messages=mensagens, tools=ferramentas
+            model=modelo_de(cliente), messages=mensagens, tools=ferramentas
         )
         escolha = resposta.choices[0].message
         if not escolha.tool_calls:
@@ -1015,10 +1095,13 @@ def gerar_follow_up(cliente: dict, contato: dict) -> str:
     """Gera o texto de reengajamento, no mesmo tom/persona do agente."""
     historico = db.listar_mensagens_agente(contato["id"], MAX_HISTORICO)
     mensagens = [{"role": "system", "content": _system_prompt(cliente)}]
+    resumo = _resumo_da_conversa(cliente, contato["id"])
+    if resumo:
+        mensagens.append(_mensagem_de_resumo(resumo))
     mensagens += [{"role": m["role"], "content": m["conteudo"]} for m in historico]
     mensagens.append({"role": "system", "content": INSTRUCAO_FOLLOW_UP})
     resposta = _cliente_openai(cliente).chat.completions.create(
-        model=agente_chat.MODELO, messages=mensagens,
+        model=modelo_de(cliente), messages=mensagens,
     )
     return (resposta.choices[0].message.content or "").strip()
 

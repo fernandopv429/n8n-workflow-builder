@@ -116,6 +116,11 @@ def garantir_schema():
         # (02/12/2026, a pedido do Fernando).
         conn.execute("ALTER TABLE clientes ADD COLUMN IF NOT EXISTS "
                      "kommo_etapa_ia_id BIGINT NOT NULL DEFAULT 0")
+        # Modelo da OpenAI usado no atendimento DESTE cliente. Vazio = o padrão
+        # do sistema (agente_chat.MODELO). Existe pra testar um modelo novo num
+        # cliente só antes de trocar geral (04/12/2026, a pedido do Fernando).
+        conn.execute("ALTER TABLE clientes ADD COLUMN IF NOT EXISTS "
+                     "modelo_agente TEXT NOT NULL DEFAULT ''")
         # Migração 15/10/2026 (clonado->ativo) + 30/10/2026 (drop de
         # workflow_novo_id/url) já rodaram com sucesso e cumpriram o papel —
         # REMOVIDAS em 31/10/2026 depois de descobrir que elas travavam TODO
@@ -338,6 +343,16 @@ def garantir_schema():
         # desde que nasceu. Sai pra dar lugar ao campo de verdade do
         # follow-up agendado, logo abaixo.
         conn.execute("ALTER TABLE contatos DROP COLUMN IF EXISTS respondeu_follow")
+        # Memória de longo prazo da conversa (04/12/2026): o agente só enxerga
+        # as últimas MAX_HISTORICO mensagens; o que sai dessa janela é
+        # condensado num resumo por contato, injetado como system na resposta.
+        # `resumo_ate_id` marca a última agente_mensagens.id já coberta — é o
+        # que deixa o worker resumir só o trecho novo, nunca a conversa inteira
+        # de novo.
+        conn.execute("ALTER TABLE contatos ADD COLUMN IF NOT EXISTS "
+                     "resumo_conversa TEXT NOT NULL DEFAULT ''")
+        conn.execute("ALTER TABLE contatos ADD COLUMN IF NOT EXISTS "
+                     "resumo_ate_id INTEGER NOT NULL DEFAULT 0")
         # Memória da conversa, por contato. Separada de chat_mensagens, que é o
         # chat do PAINEL (operador conversando sobre o cliente) — misturar os
         # dois faria o agente responder ao paciente com contexto de manutenção.
@@ -775,6 +790,12 @@ def limpar_conversa(contato_id: int) -> int:
         n = conn.execute(
             "DELETE FROM agente_mensagens WHERE contato_id = %s", (contato_id,)
         ).rowcount
+        # O resumo rolante é memória tanto quanto as mensagens: deixá-lo aqui
+        # faria o "recomeçar do zero" continuar lembrando do mal-entendido.
+        conn.execute(
+            "UPDATE contatos SET resumo_conversa = '', resumo_ate_id = 0 "
+            "WHERE id = %s", (contato_id,),
+        )
     return n or 0
 
 
@@ -820,6 +841,49 @@ def listar_mensagens_agente(contato_id: int, limite: int = 20) -> list:
             (contato_id, limite),
         ).fetchall()
     return [{"role": r[0], "conteudo": r[1]} for r in linhas]
+
+
+def obter_resumo_conversa(contato_id: int) -> dict:
+    """Resumo rolante do contato: {'resumo': str, 'ate_id': int}."""
+    with _conectar() as conn:
+        linha = conn.execute(
+            "SELECT resumo_conversa, resumo_ate_id FROM contatos WHERE id = %s",
+            (contato_id,),
+        ).fetchone()
+    if linha is None:
+        return {"resumo": "", "ate_id": 0}
+    return {"resumo": linha[0] or "", "ate_id": int(linha[1] or 0)}
+
+
+def mensagens_fora_da_janela(contato_id: int, janela: int, apos_id: int) -> list:
+    """Mensagens que o agente NÃO vê mais (mais antigas que as últimas
+    `janela`) e que o resumo ainda não cobriu (id > `apos_id`), em ordem
+    cronológica. É a matéria-prima do resumo rolante — nunca devolve nada da
+    janela atual, senão o modelo leria o mesmo texto duas vezes."""
+    with _conectar() as conn:
+        linhas = conn.execute(
+            """
+            SELECT id, role, conteudo FROM agente_mensagens
+            WHERE contato_id = %s AND id > %s
+              AND id NOT IN (
+                SELECT id FROM agente_mensagens
+                WHERE contato_id = %s
+                ORDER BY criado_em DESC, id DESC LIMIT %s
+              )
+            ORDER BY criado_em, id
+            """,
+            (contato_id, apos_id, contato_id, janela),
+        ).fetchall()
+    return [{"id": r[0], "role": r[1], "conteudo": r[2]} for r in linhas]
+
+
+def salvar_resumo_conversa(contato_id: int, resumo: str, ate_id: int):
+    with _conectar() as conn:
+        conn.execute(
+            "UPDATE contatos SET resumo_conversa = %s, resumo_ate_id = %s "
+            "WHERE id = %s",
+            (resumo or "", int(ate_id or 0), contato_id),
+        )
 
 
 def definir_grupo_aviso(cliente_id: int, grupo_jid: str):
@@ -1599,6 +1663,16 @@ def definir_etapa_ia(cliente_id: int, etapa_id: int):
     with _conectar() as conn:
         conn.execute("UPDATE clientes SET kommo_etapa_ia_id = %s WHERE id = %s",
                      (int(etapa_id or 0), cliente_id))
+
+
+def definir_modelo_agente(cliente_id: int, modelo: str) -> str:
+    """Modelo da OpenAI do atendimento deste cliente. Vazio = padrão do
+    sistema. Devolve o valor salvo."""
+    modelo = (modelo or "").strip()
+    with _conectar() as conn:
+        conn.execute("UPDATE clientes SET modelo_agente = %s WHERE id = %s",
+                     (modelo, cliente_id))
+    return modelo
 
 
 def contato_tem_resposta_do_agente(contato_id: int) -> bool:

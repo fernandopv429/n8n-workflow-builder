@@ -2311,6 +2311,98 @@ def teste_enviar_arquivo_usa_a_instancia_da_conversa_atual():
         evolution_client.enviar_midia = originais["enviar"]
 
 
+def teste_modelo_do_atendimento_cai_no_padrao_e_respeita_o_do_cliente():
+    """A/B de modelo (04/12/2026): vazio/ausente usa o padrão do sistema;
+    preenchido vale só pro cliente — com espaços aparados, porque o valor vai
+    direto no `model=` da OpenAI e ' gpt-5-mini' seria 404."""
+    import agente_chat
+    import worker_agente as w
+
+    assert w.modelo_de({}) == agente_chat.MODELO
+    assert w.modelo_de({"modelo_agente": ""}) == agente_chat.MODELO
+    assert w.modelo_de({"modelo_agente": " gpt-5-mini "}) == "gpt-5-mini"
+
+
+def teste_resumo_nao_chama_a_openai_sem_acumulo_suficiente():
+    """O resumo rolante só paga uma chamada de LLM quando juntou
+    RESUMO_MIN_MENSAGENS fora da janela — antes disso devolve o que já
+    existia, sem rede."""
+    import db
+    import worker_agente as w
+
+    originais = (db.obter_resumo_conversa, db.mensagens_fora_da_janela,
+                 w._cliente_openai)
+    db.obter_resumo_conversa = lambda cid: {"resumo": "já tinha", "ate_id": 5}
+    db.mensagens_fora_da_janela = lambda cid, j, a: [
+        {"id": 6, "role": "user", "conteudo": "oi"}]
+    w._cliente_openai = lambda c: (_ for _ in ()).throw(
+        AssertionError("não era pra falar com a OpenAI"))
+    try:
+        assert w._resumo_da_conversa({"id": 1}, 99) == "já tinha"
+    finally:
+        (db.obter_resumo_conversa, db.mensagens_fora_da_janela,
+         w._cliente_openai) = originais
+
+
+def teste_resumo_junta_as_antigas_e_marca_ate_onde_cobriu():
+    """Com acúmulo suficiente, o resumo novo substitui o antigo e
+    `resumo_ate_id` aponta pra última mensagem coberta — é o que impede
+    resumir o mesmo trecho duas vezes."""
+    import types
+
+    import db
+    import worker_agente as w
+
+    antigas = [{"id": i, "role": "user", "conteudo": f"m{i}"}
+               for i in range(1, w.RESUMO_MIN_MENSAGENS + 1)]
+    salvos = []
+
+    class FalsaOpenAI:
+        class chat:
+            class completions:
+                @staticmethod
+                def create(**kw):
+                    return types.SimpleNamespace(choices=[types.SimpleNamespace(
+                        message=types.SimpleNamespace(content="resumo novo"))])
+
+    originais = (db.obter_resumo_conversa, db.mensagens_fora_da_janela,
+                 db.salvar_resumo_conversa, w._cliente_openai)
+    db.obter_resumo_conversa = lambda cid: {"resumo": "", "ate_id": 0}
+    db.mensagens_fora_da_janela = lambda cid, j, a: antigas
+    db.salvar_resumo_conversa = lambda cid, r, ate: salvos.append((cid, r, ate))
+    w._cliente_openai = lambda c: FalsaOpenAI()
+    try:
+        assert w._resumo_da_conversa({"id": 1}, 99) == "resumo novo"
+        assert salvos == [(99, "resumo novo", antigas[-1]["id"])]
+    finally:
+        (db.obter_resumo_conversa, db.mensagens_fora_da_janela,
+         db.salvar_resumo_conversa, w._cliente_openai) = originais
+
+
+def teste_resumo_quebrado_nao_derruba_o_atendimento():
+    """OpenAI fora do ar na hora do resumo: loga e segue com o resumo antigo —
+    paciente sem resposta por causa de memória extra seria pagar caro por um
+    'nice to have'."""
+    import db
+    import worker_agente as w
+
+    logs = []
+    originais = (db.obter_resumo_conversa, db.mensagens_fora_da_janela,
+                 db.registrar_log, w._cliente_openai)
+    db.obter_resumo_conversa = lambda cid: {"resumo": "antigo", "ate_id": 0}
+    db.mensagens_fora_da_janela = lambda cid, j, a: [
+        {"id": i, "role": "user", "conteudo": "x"}
+        for i in range(1, w.RESUMO_MIN_MENSAGENS + 1)]
+    db.registrar_log = lambda *a: logs.append(a)
+    w._cliente_openai = lambda c: (_ for _ in ()).throw(RuntimeError("API fora"))
+    try:
+        assert w._resumo_da_conversa({"id": 7}, 99) == "antigo"
+        assert logs and "resumo" in logs[0][2]
+    finally:
+        (db.obter_resumo_conversa, db.mensagens_fora_da_janela,
+         db.registrar_log, w._cliente_openai) = originais
+
+
 TESTES = [
     teste_conector_http_substitui_placeholder_e_resto_vira_query_string,
     teste_conector_http_metodo_de_escrita_manda_resto_como_corpo_json,
@@ -2419,6 +2511,10 @@ TESTES = [
     teste_sugestao_melhoria_aceita_resposta_valida,
     teste_sugestao_melhoria_rejeita_resposta_incompleta,
     teste_sugestao_melhoria_ignora_lista_vazia_sem_chamar_a_openai,
+    teste_modelo_do_atendimento_cai_no_padrao_e_respeita_o_do_cliente,
+    teste_resumo_nao_chama_a_openai_sem_acumulo_suficiente,
+    teste_resumo_junta_as_antigas_e_marca_ate_onde_cobriu,
+    teste_resumo_quebrado_nao_derruba_o_atendimento,
 ]
 
 

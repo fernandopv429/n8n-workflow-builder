@@ -1966,10 +1966,11 @@ async function montarTagIa() {
   if (!cfg || cfg.dataset.cliente === String(clienteAtualId)) return;
   cfg.dataset.cliente = String(clienteAtualId);
 
-  let tag = 'IA ATIVA';
+  let tag = 'IA ATIVA', modeloAgente = '';
   try {
     const c = await (await fetch(`/clientes/${clienteAtualId}`)).json();
     tag = c.tag_ia_ativa || 'IA ATIVA';
+    modeloAgente = c.modelo_agente || '';
   } catch (e) { /* sem resposta: abre com o padrão */ }
 
   // Funis vêm do próprio Kommo: digitar id de funil na mão erra, igual path
@@ -2012,7 +2013,38 @@ async function montarTagIa() {
       </select>` : ''}
       <button type="button" class="handoff-botao" id="btn-tag-ia">Salvar</button>
       <span id="tag-ia-aviso" class="opcional"></span>
+    </div>
+    <p class="hint" style="margin-top:14px">Modelo da OpenAI usado nas respostas
+      deste cliente. Vazio = padrão do sistema (gpt-4o-mini). Serve pro teste
+      A/B: troque num cliente só, acompanhe QA e Consumo por alguns dias e
+      compare antes de mudar os outros.</p>
+    <div class="linha" style="gap:8px; align-items:center; flex-wrap:wrap">
+      <input type="text" id="modelo-ia" value="${escaparHtml(modeloAgente)}"
+             placeholder="padrão do sistema" list="modelos-ia" style="max-width:260px">
+      <datalist id="modelos-ia">
+        <option value="gpt-4o-mini">
+        <option value="gpt-4.1-mini">
+        <option value="gpt-5-mini">
+      </datalist>
+      <button type="button" class="handoff-botao" id="btn-modelo-ia">Salvar</button>
+      <span id="modelo-ia-aviso" class="opcional"></span>
     </div>`;
+
+  document.getElementById('btn-modelo-ia').addEventListener('click', async (ev) => {
+    const aviso = document.getElementById('modelo-ia-aviso');
+    ev.target.disabled = true;
+    const r = await fetch(`/clientes/${clienteAtualId}/modelo-agente`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ modelo: document.getElementById('modelo-ia').value }),
+    });
+    const d = await r.json();
+    ev.target.disabled = false;
+    if (!r.ok) { aviso.textContent = d.error || 'falha ao salvar'; return; }
+    document.getElementById('modelo-ia').value = d.modelo || '';
+    aviso.textContent = d.modelo
+      ? `salvo — atendimento deste cliente agora usa ${d.modelo}`
+      : 'salvo — de volta ao padrão do sistema';
+  });
 
   // o campo acompanha a caixa: campo editável com "usar tag" desmarcado faria
   // parecer que o nome digitado vale pra alguma coisa
