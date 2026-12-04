@@ -2363,6 +2363,81 @@ def teste_enviar_arquivo_usa_a_instancia_da_conversa_atual():
         evolution_client.enviar_midia = originais["enviar"]
 
 
+def teste_rodadas_esgotadas_fazem_handoff_de_verdade():
+    """O fallback das 8 rodadas dizia 'já pedi ajuda de um atendente' SEM
+    pedir: nenhum status mudava, ninguém era avisado, e a IA seguia
+    respondendo. Agora o esgotamento chama o mesmo caminho da ferramenta
+    chamar_humano — status HUMANO + evento — antes de prometer o atendente."""
+    import db
+    import worker_agente as w
+
+    registrado = []
+
+    class SempreFerramenta:
+        """Modelo que nunca conclui: pede ferramenta em toda rodada."""
+        class chat:
+            class completions:
+                @staticmethod
+                def create(**kw):
+                    class Chamada:
+                        id = "t1"
+                        class function:
+                            name = "ferramenta_inexistente"
+                            arguments = "{}"
+                    class Msg:
+                        tool_calls = [Chamada()]
+                        content = None
+                        @staticmethod
+                        def model_dump(exclude_none=True):
+                            return {"role": "assistant", "content": ""}
+                    class Resp:
+                        choices = [type("E", (), {"message": Msg()})()]
+                    return Resp()
+
+    originais = {
+        "hist": db.listar_mensagens_agente, "resumo": db.obter_resumo_conversa,
+        "fora": db.mensagens_fora_da_janela, "kommo": db.obter_credenciais_kommo,
+        "log": db.registrar_log, "status": db.definir_status_contato,
+        "evento": db.registrar_evento_atendimento,
+        "metrica": db.registrar_metrica_ferramenta,
+        "mcps": w._ferramentas_dos_mcps,
+        "http": w._ferramentas_dos_conectores_http,
+        "arq": w._ferramenta_enviar_arquivo, "openai": w._cliente_openai,
+    }
+    db.listar_mensagens_agente = lambda cid, lim: []
+    db.obter_resumo_conversa = lambda cid: {"resumo": "", "ate_id": 0}
+    db.mensagens_fora_da_janela = lambda *a: []
+    db.obter_credenciais_kommo = lambda cid: {}
+    db.registrar_log = lambda *a: None
+    db.definir_status_contato = lambda cid, st: registrado.append(("status", cid, st))
+    db.registrar_evento_atendimento = lambda cid, tipo, d: registrado.append(("evento", tipo))
+    db.registrar_metrica_ferramenta = lambda *a, **k: None
+    w._ferramentas_dos_mcps = lambda c: ([], {})
+    w._ferramentas_dos_conectores_http = lambda c: ([], {})
+    w._ferramenta_enviar_arquivo = lambda c: None
+    w._cliente_openai = lambda c: SempreFerramenta()
+    try:
+        resposta = w._responder(
+            {"id": 1, "cliente_nome": "X", "prompt_sugerido": "p"},
+            {"id": 7}, "oi")
+        assert ("status", 7, "HUMANO") in registrado, registrado
+        assert ("evento", "handoff_solicitado") in registrado, registrado
+        assert "atendente" in resposta
+    finally:
+        db.listar_mensagens_agente = originais["hist"]
+        db.obter_resumo_conversa = originais["resumo"]
+        db.mensagens_fora_da_janela = originais["fora"]
+        db.obter_credenciais_kommo = originais["kommo"]
+        db.registrar_log = originais["log"]
+        db.definir_status_contato = originais["status"]
+        db.registrar_evento_atendimento = originais["evento"]
+        db.registrar_metrica_ferramenta = originais["metrica"]
+        w._ferramentas_dos_mcps = originais["mcps"]
+        w._ferramentas_dos_conectores_http = originais["http"]
+        w._ferramenta_enviar_arquivo = originais["arq"]
+        w._cliente_openai = originais["openai"]
+
+
 def teste_regras_de_kommo_so_entram_no_prompt_de_quem_tem_kommo():
     """04/12/2026: o bloco 'Ao mexer no Kommo' entrava no prompt de TODO
     cliente — pra quem não tem Kommo era ruído (e token pago) em cada
@@ -2630,6 +2705,7 @@ TESTES = [
     teste_sugestao_melhoria_aceita_resposta_valida,
     teste_sugestao_melhoria_rejeita_resposta_incompleta,
     teste_sugestao_melhoria_ignora_lista_vazia_sem_chamar_a_openai,
+    teste_rodadas_esgotadas_fazem_handoff_de_verdade,
     teste_regras_de_kommo_so_entram_no_prompt_de_quem_tem_kommo,
     teste_prompt_fixo_nao_chama_ninguem_de_paciente,
     teste_temperatura_e_descartada_quando_o_modelo_recusa,

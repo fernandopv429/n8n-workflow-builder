@@ -1102,7 +1102,21 @@ def _responder(cliente: dict, contato: dict, texto: str, lead_kommo: dict | None
                 "role": "tool", "tool_call_id": chamada.id, "content": resultado[:4000]
             })
 
-    return "Não consegui concluir agora — já pedi ajuda de um atendente."
+    # Rodadas esgotadas. ANTES a mensagem dizia "já pedi ajuda" sem pedir:
+    # ninguém era avisado, nenhuma tag era marcada, e a IA continuava
+    # respondendo na mensagem seguinte — o cliente esperava um atendente que
+    # não existia. Agora o handoff acontece de verdade, pelo mesmo caminho da
+    # ferramenta (status HUMANO + evento + log + tag no Kommo quando o lead é
+    # conhecido), e só então a mensagem promete o atendente.
+    args_handoff = {"motivo": f"agente esgotou {MAX_RODADAS} rodadas de "
+                              "ferramentas sem conseguir concluir"}
+    if lead_kommo and lead_kommo.get("id"):
+        args_handoff["lead_id"] = lead_kommo["id"]
+    _executar("chamar_humano", args_handoff, credenciais, cliente["id"],
+              contato["id"], mapa_mcp, mapa_conectores=mapa_conectores,
+              cliente=cliente, contato=contato)
+    return ("Não consegui concluir agora, então chamei um atendente — "
+            "ele assume a conversa a partir daqui.")
 
 
 # Follow-up agendado (02/11/2026, a pedido do Fernando): diferente de
