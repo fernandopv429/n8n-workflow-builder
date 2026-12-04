@@ -116,6 +116,24 @@
   .card h3 { margin: 0 0 8px; font-size: 14px; }
   ul.avisos { margin: 8px 0 0; padding-left: 18px; color: var(--muted); font-size: 13px; }
   small.hint { color: var(--muted); display: block; margin-top: 4px; }
+  /* Prompt em seções (04/12/2026): principais à esquerda, exemplos na
+     lateral — é a seção que mais molda o agente, merece altura própria. */
+  .secoes-layout { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+                   gap: 12px; align-items: start; margin-top: 10px; }
+  .secoes-principais { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  .secao-card { border: 1px solid var(--border); border-radius: 10px;
+                background: var(--card); padding: 12px 14px; }
+  .secao-card > strong { display: block; }
+  .secao-card .secao-dica { color: var(--muted); font-size: 12.5px;
+                            display: block; margin: 2px 0 8px; }
+  .secao-card textarea { width: 100%; background: var(--bg); margin: 0; }
+  .secao-exemplos { position: sticky; top: 12px; border-color: var(--accent); }
+  .secao-exemplos textarea { min-height: 340px; }
+  @media (max-width: 900px) {
+    .secoes-layout { grid-template-columns: 1fr; }
+    .secao-exemplos { position: static; }
+    .secao-exemplos textarea { min-height: 160px; }
+  }
   .opcional { color: var(--muted); font-weight: 400; }
 
   /* Abas da tela de gerenciamento */
@@ -585,16 +603,34 @@ async function carregarBriefing() {
     const botaoRestaurar = podeRestaurar
       ? '<button type="button" class="handoff-botao" id="botao-restaurar-prompt">Restaurar versão anterior</button>' : '';
 
-    // Formulário de seções: um textarea por seção. `rascunho` true = veio do
-    // "Organizar em seções" e AINDA não foi salvo — a pessoa revisa primeiro.
+    // Formulário de seções: cards à esquerda, exemplos na lateral direita
+    // (pedido do Fernando, 04/12/2026 — a tela anterior era uma coluna só e
+    // ficou confusa). `rascunho` true = veio do "Organizar em seções"/modelo
+    // e AINDA não foi salvo — a pessoa revisa primeiro.
+    const ROWS_SECAO = { identidade: 3, dados_negocio: 5, objetivo: 2, fluxo: 5, regras: 4, humano: 2 };
+    const cardSecao = ([chave, titulo, dica], secoes) => `
+      <div class="secao-card">
+        <strong>${titulo}</strong>
+        <span class="secao-dica">${dica}</span>
+        <textarea id="secao-${chave}" rows="${ROWS_SECAO[chave] || 3}"
+                  placeholder="${dica}">${escaparHtml((secoes || {})[chave] || '')}</textarea>
+      </div>`;
+
     const formSecoes = (secoes, rascunho) => `
-      <label>Prompt do agente, em seções — o texto final é montado nesta ordem</label>
-      ${rascunho ? '<p class="hint" style="color:#e0a738">Proposta de organização do prompt atual — revise cada seção e clique em Salvar. Nada foi gravado ainda.</p>' : ''}
-      ${SECOES_PROMPT.map(([chave, titulo, dica]) => `
-        <label for="secao-${chave}" style="margin-top:10px">${titulo}
-          <span class="opcional" style="font-weight:normal"> — ${dica}</span></label>
-        <textarea id="secao-${chave}" rows="3"
-                  placeholder="${dica}">${escaparHtml((secoes || {})[chave] || '')}</textarea>`).join('')}
+      <label>Prompt do agente, em seções — o texto final é montado na ordem dos cards</label>
+      ${rascunho ? '<p class="hint" style="color:#e0a738">Proposta de organização — revise cada seção e clique em Salvar. Nada foi gravado ainda.</p>' : ''}
+      <div class="secoes-layout">
+        <div class="secoes-principais">
+          ${SECOES_PROMPT.filter(([c]) => c !== 'exemplos').map(s => cardSecao(s, secoes)).join('')}
+        </div>
+        <div class="secao-card secao-exemplos">
+          <strong>Exemplos de resposta</strong>
+          <span class="secao-dica">2 ou 3 pares pergunta→resposta ideais, no tom
+            da casa. É a seção que mais molda o agente: ele imita o que lê aqui.</span>
+          <textarea id="secao-exemplos"
+                    placeholder="Cliente: quanto custa?&#10;Lia: Sai a partir de R$ X...&#10;&#10;Cliente: aceita troca?&#10;Lia: Aceitamos sim! ...">${escaparHtml((secoes || {}).exemplos || '')}</textarea>
+        </div>
+      </div>
       <div class="briefing-rodape">
         <button type="button" class="handoff-botao" id="botao-salvar-secoes">Salvar seções</button>
         ${botaoRestaurar}
